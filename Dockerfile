@@ -24,6 +24,7 @@ WORKDIR /app
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 TIKFLOWSO_ENV_FILE=/app/.data/service.env
 COPY *.py ./
 COPY connectors/*.py connectors/
+COPY remake/ remake/
 COPY web/ web/
 COPY extension/ extension/
 COPY qa/samples/vision/ qa/samples/vision/

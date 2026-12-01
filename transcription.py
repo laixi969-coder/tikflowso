@@ -19,8 +19,15 @@ def model():
     return Path(os.getenv("TIKFLOWSO_WHISPER_MODEL", Path(__file__).parent / ".data/models/whisper.bin"))
 
 
+def bindings_python():
+    runtime = Path(__file__).parent / ".data/media-runtime/bin/python"
+    if runtime.is_file():
+        return str(runtime)
+    return sys.executable if find_spec("pywhispercpp") else None
+
+
 def available():
-    return bool(model().is_file() and shutil.which("ffmpeg") and (shutil.which("whisper-cli") or find_spec("pywhispercpp")))
+    return bool(model().is_file() and shutil.which("ffmpeg") and (shutil.which("whisper-cli") or bindings_python()))
 
 
 def transcribe(media, language="auto"):
@@ -46,11 +53,11 @@ def transcribe(media, language="auto"):
                 duration = wav.getnframes() / wav.getframerate()
             if not 0 < duration <= 600:
                 raise ValueError("单段音轨时长须大于零且不超过 10 分钟")
-            if shutil.which("whisper-cli"):
+            if not bindings_python() and shutil.which("whisper-cli"):
                 command = ["whisper-cli","-ng","-t","4","-l",language,"-m",str(model()),"-f",str(audio),
                            "-otxt","-osrt","-of",str(result)]
             else:
-                command = [sys.executable, __file__, str(model()), str(audio), str(result), language]
+                command = [bindings_python(), __file__, str(model()), str(audio), str(result), language]
             engine = subprocess.run(command,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,timeout=600)
             if engine.returncode or not result.with_suffix(".srt").exists():
                 raise RequestError(503, "本地语音识别引擎运行失败，请检查权重")

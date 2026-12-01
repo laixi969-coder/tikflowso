@@ -54,7 +54,7 @@ export async function renderAdmin(root){
     if(box)box.innerHTML=history(tab==='history'?records:records.filter(r=>r.provider===selected).slice(0,5));
   }
   function draw(){
-    root.innerHTML='<div class="ca-tabs" aria-label="后台导航">'+Object.entries({providers:'供应商配置',prompts:'提示词',history:'运行记录',weekly:'研究周报',operations:'运行与审计'}).map(([k,v])=>'<button class="btn" aria-pressed="'+(tab===k)+'" data-tab="'+k+'">'+v+'</button>').join('')+'<a class="btn" href="#tools?tool=capacity-review">监控额度审批</a><a class="btn" data-support-inbox href="#resources?section=support-inbox">'+localMessage('支持工单')+'</a></div><output class="ca-message" data-message role="status">'+e(message)+'</output>'+(tab==='providers'?providers():tab==='prompts'?prompts():tab==='weekly'?weeklyReport():tab==='operations'?operationsView():'<section class="panel ca-editor"><h2>运行记录</h2><div data-jobs></div></section>');
+    root.innerHTML='<div class="ca-tabs" aria-label="后台导航">'+'<a class="btn primary" href="#admin?section=models">模型平台与分享链接 API</a>'+Object.entries({providers:'预设视觉供应商',prompts:'提示词',history:'运行记录',weekly:'研究周报',operations:'运行与审计'}).map(([k,v])=>'<button class="btn" aria-pressed="'+(tab===k)+'" data-tab="'+k+'">'+v+'</button>').join('')+'<a class="btn" href="#tools?tool=capacity-review">监控额度审批</a><a class="btn" data-support-inbox href="#resources?section=support-inbox">'+localMessage('支持工单')+'</a></div><output class="ca-message" data-message role="status">'+e(message)+'</output>'+(tab==='providers'?providers():tab==='prompts'?prompts():tab==='weekly'?weeklyReport():tab==='operations'?operationsView():'<section class="panel ca-editor"><h2>运行记录</h2><div data-jobs></div></section>');
     showJobs();
   }
   function operationsView(){

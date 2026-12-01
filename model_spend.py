@@ -54,14 +54,35 @@ def micro(value):
     return int((value*1000000).to_integral_value(rounding=ROUND_CEILING))
 
 
-def reserve(url,body):
+def managed_reservation(cfg, url, body, role):
+    """Private keys are billed to their owner. Shared keys keep the deployment's budget."""
+    if cfg['owner']:
+        state = _current.get()
+        if state:
+            state['sent'] += 1
+        return None
+    # An installed operator rate card always takes precedence. Until one is installed,
+    # these are reservations for admission control, not vendor billing statements.
+    fixed = {'wardrobe': '0.20', 'video': str(Decimal('0.30') * int(body.get('duration', 1))),
+             'speech': '0.10'}.get(role, '0')
+    tariff = {'context_tokens': 32768, 'max_output_tokens': 8192, 'input_usd_per_million': 5,
+              'output_usd_per_million': 20, 'fixed_usd': fixed}
+    return reserve(url, body, defaults=tariff, chat=role in ('text','vision'))
+
+
+def reserve(url,body,*,defaults=None,chat=True):
     from workspace import RequestError
     if trusted_local(url): return None
     state=_current.get()
     if not state: raise RequestError(503,"付费模型调用缺少预算账户")
     try:
-        config=json.loads(Path(os.environ["TIKFLOWSO_MODEL_PRICING"]).read_text())
-        tariff=next(r for r in config["models"] if (r["endpoint"],r["model"])==(url,body["model"]))
+        if defaults is not None and not os.environ.get("TIKFLOWSO_MODEL_PRICING"):
+            config={"platform_month_usd":100,"workspace_month_usd":25}
+            tariff=defaults
+        else:
+            config=json.loads(Path(os.environ["TIKFLOWSO_MODEL_PRICING"]).read_text())
+            tariff=next((r for r in config["models"] if (r["endpoint"],r["model"])==(url,body["model"])),defaults)
+            if tariff is None: raise ValueError
         input_limit=int(tariff["context_tokens"])
         output_limit=int(tariff["max_output_tokens"])
         if not 0<output_limit<=input_limit<=10000000: raise ValueError
@@ -74,7 +95,7 @@ def reserve(url,body):
         limits=[micro(usd(config["platform_month_usd"])),micro(usd(config.get("workspace_limits",{}).get(str(state["owner"]),config["workspace_month_usd"])))]
     except (OSError,StopIteration,KeyError,TypeError,ValueError,InvalidOperation) as exc:
         raise RequestError(503,"管理员需为该端点和模型配置有效价格及预算") from exc
-    body["max_tokens"]=min(int(body.get("max_tokens",output_limit)),output_limit)
+    if chat: body["max_tokens"]=min(int(body.get("max_tokens",output_limit)),output_limit)
     month=datetime.now(timezone.utc).strftime("%Y-%m")
     with closing(state["connect"]()) as db, db:
         db.execute("BEGIN IMMEDIATE")

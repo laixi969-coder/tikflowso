@@ -16,6 +16,7 @@ from urllib.error import HTTPError
 from workspace import RequestError
 import model_spend
 import transport
+from remake import platforms
 import control_settings
 import prompts
 
@@ -34,11 +35,14 @@ PROVIDERS={
 
 
 def selected():
+    if cfg := platforms.route("vision"): return cfg["id"]
     return control_settings.current().get("active",os.getenv("TIKFLOWSO_VISION_PROVIDER",""))
 
 
 def profile(provider=None):
     name=selected() if provider is None else provider
+    if (cfg := platforms.route("vision")) and name==cfg["id"]:
+        return {"name":name,"base":cfg["base"],"model":cfg["model"],"key_env":""}
     if name not in {*PROVIDERS,"custom"}: raise ValueError("请选择受支持的云平台或 custom")
     base,default,key=PROVIDERS.get(name,("","","TIKFLOWSO_MODEL_KEY"))
     prefix="TIKFLOWSO_"+name.upper()
@@ -47,6 +51,7 @@ def profile(provider=None):
 
 
 def credential(provider=None):
+    if (cfg := platforms.route("vision")) and provider in (None,cfg["id"]): return platforms.key_for(cfg)
     conf=profile(provider)
     return control_settings.current()["providers"].get(conf["name"],{}).get("key",os.getenv(conf["key_env"],""))
 
@@ -65,6 +70,8 @@ def status():
 
 
 def call(path,payload=None,timeout=20,require_key=True,provider=None):
+    if (cfg := platforms.route("vision")) and provider in (None,cfg["id"]):
+        return platforms.invoke(cfg,path,payload,role="vision",timeout=timeout)
     conf=profile(provider)
     base=conf["base"]
     url=urlsplit(base)

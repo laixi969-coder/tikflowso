@@ -1,5 +1,18 @@
 // Additional interface copy for tools, imports and platform administration.
 export default {
+  "视频复刻":"Video remake","导入参考视频，选择人物，逐镜生成新作品。":"Choose a reference and cast, then recreate it shot by shot.",
+  "模型平台与分享链接 API":"Model platforms and share links","预设视觉供应商":"Preset vision providers",
+  "我的模型平台":"My model platforms","平台模型服务":"Shared model services","新增服务":"Add a service","编辑服务":"Edit service",
+  "服务类型":"Service type","大模型平台":"Model platform","TikHub 分享链接解析":"TikHub share links","高级模型选择":"Advanced model selection",
+  "设为首选":"Make preferred","同步最新模型":"Sync latest models","保存并连接":"Save and connect","取消编辑":"Cancel editing",
+  "导入参考原片":"Import reference video","分享链接或 MP4 直链":"Share link or direct MP4 URL","制作方式":"Production mode",
+  "拆解原片":"Analyze video","体验示例":"Try sample","复刻记录":"Remake history","选择出镜人物":"Choose a presenter",
+  "确认分镜":"Review storyboard","生成人物分镜":"Generate storyboard","沿用原片人物":"Keep the original presenter",
+  "新增出镜人物":"Add a presenter","保存人物":"Save presenter","镜头提示词":"Shot prompt","原片关键帧":"Reference frame",
+  "保存分镜":"Save storyboard","生成分镜样片":"Render storyboard preview","确认并生成成片":"Approve and generate video",
+  "同步对照播放":"Play in sync","原片与成片":"Reference and result","下载 MP4":"Download MP4","下载分镜包":"Download storyboard",
+  "用这套分镜做新版本":"Create a variation","删除作品":"Delete remake","逐镜运动对照":"Compare shot movement",
+
   "选品判断":"Product decision","本期":"This period","上期":"Previous period","环比":"Period change",
   "入选或暂缓的理由":"Reason to shortlist or defer","保存选品判断":"Save product decision",
   "查看已保存的判断":"View saved decisions","选品判断已保存":"Product decision saved",

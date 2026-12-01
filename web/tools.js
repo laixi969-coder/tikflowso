@@ -12,6 +12,7 @@ const tools = {
   product_title: ['商品标题', '根据提供的规格整理商品名称。'],
   outreach: ['达人邀约', '草拟合作邀请与交付沟通邮件。'],
   extract: ['文本脚本拆解', '从现有口播文字提取结构。'],
+  remake: ['视频复刻', '导入参考视频，选择人物，逐镜生成新作品。'],
   video: ['视频拆解', '从本地视频抽取关键时间点并分析画面。'],
   image_translate: ['图片翻译', '识别图中文字，输出原文和译文。'],
   erase: ['图片去字', '框选文字，用周围像素填充并下载。'],
@@ -291,7 +292,7 @@ async function account(root,c){
     for(const action of ['login','register'])mountForm(root,action,async d=>{if(action==='register')d.referral_consent=d.referral_consent==='yes';await get(action,d);location.reload();});return;
   }
   const isOwner=u.role==='owner',cfg=conf.billing,access=await get('admin/access');
-  root.innerHTML='<div class="tf-grid">'+panel(esc(u.name),(access.admin||access.initial_setup?'<a class="btn" href="#admin">管理员后台</a>':'')+note(esc(u.email)+' · '+(isOwner?'工作区所有者':'团队成员'))+
+  root.innerHTML='<div class="tf-grid">'+panel(esc(u.name),'<a class="btn" href="#account?section=models">我的模型平台</a> '+(access.admin||access.initial_setup?'<a class="btn" href="#admin">管理员后台</a>':'')+note(esc(u.email)+' · '+(isOwner?'工作区所有者':'团队成员'))+
     '<p class="tf-big">'+esc(u.plan.toUpperCase())+'</p>'+form('logout','','退出登录'))+
     panel('本月额度','<div class="tf-reading"><span>开发者 API 调用</span><b>'+Number(u.usage.api||0)+' / '+u.limits.api+'</b></div><div class="tf-reading"><span>生成任务</span><b>'+Number(u.usage.generation||0)+' / '+u.limits.generation+'</b></div><div class="tf-reading"><span>今日导出行数</span><b>'+Number(u.usage.export_rows||0)+' / '+u.limits.export_rows+'</b></div><div class="tf-reading"><span>今日详情浏览</span><b>'+Number(u.usage.detail_views||0)+' / '+u.limits.detail_views+'</b></div><div class="tf-reading"><span>并行监控上限</span><b>'+u.limits.monitors+'</b></div>')+
     (isOwner?panel('订阅管理',cfg.configured?form('checkout','<label>套餐<select name="plan"><option value="pro">Pro</option><option value="team">Team</option></select></label>','前往结账')+(cfg.has_customer?form('portal','','管理账单与订阅'):''):note('当前使用本地账户。连接 Stripe 并配置套餐价格后，可在此订阅及管理账单。')):'')+
@@ -494,6 +495,17 @@ export async function renderTools(root,c){
   const view=c.view,key=view==='agent'?'agent':c.params?.tool;
   try{
     if(key==='agent'){const {renderChat}=await import('./chat.js');return await renderChat(root,c,{get,form,panel,note,esc,scopeFor,mountForm,show});}
+    if((view==='admin'||view==='account')&&c.params?.section==='models'){
+      const access=await get(view==='admin'?'admin/access':'me');
+      if(view==='admin'?access.admin:!access.guest){
+        const {modelPlatforms}=await import('./model-platforms.js');
+        return await modelPlatforms(root,view==='admin',{get,esc});
+      }
+    }
+    if(key==='remake'){
+      const {renderRemake}=await import('./remake.js');
+      return await renderRemake(root,c,{get,esc});
+    }
     if(view==='admin'){const {renderAdmin}=await import('./admin.js');return renderAdmin(root);}
     if(view==='account')return await account(root,c);
     if(view==='plans'){
@@ -524,7 +536,7 @@ export async function renderTools(root,c){
       return;
     }
     const catalog={...tools,exports:['后台导出','查看任务进度，下载完整榜单。'],transcribe:['本机音轨转写','识别音轨并导出带时间码的字幕。'],alerts:['监控通知','查看阈值提醒和投递状态。'],contacts:['合作联系簿','登记和查找已授权的达人合作渠道。'],partners:['合作与货盘','整理素材、商品清单与推荐记录。']};
-    const groups=[['内容创作',['extract','ideas','promotion','title','video','transcribe','text_translate']],['图片工具',['erase','image_translate']],['运营工具',['product_title','outreach','calc','contacts','partners','alerts','exports']],['数据研究',['agent']]];
+    const groups=[['内容创作',['remake','extract','ideas','promotion','title','video','transcribe','text_translate']],['图片工具',['erase','image_translate']],['运营工具',['product_title','outreach','calc','contacts','partners','alerts','exports']],['数据研究',['agent']]];
     const sections=view==='creative'?[groups[0],groups[1],[groups[2][0],['product_title','outreach']]]:groups;
     root.innerHTML=sections.map(([title,items])=>'<section><h2 data-ui-label>'+title+'</h2><div class="tf-tools">'+items.map(id=>'<a class="panel tf-tool" href="'+esc(link(view,{...scopeFor(c),tool:id}))+'"><span class="tf-tool-name">'+esc(catalog[id][0])+'<span>↗</span></span><small>'+esc(catalog[id][1])+'</small></a>').join('')+'</div></section>').join('');
   }catch(err){root.innerHTML=panel('加载失败',note(esc(err.message))+'<button class="btn" data-retry>重试</button>');root.querySelector('[data-retry]').onclick=()=>renderTools(root,c);}

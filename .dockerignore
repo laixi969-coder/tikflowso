@@ -16,3 +16,6 @@
 !/qa/samples/vision/**
 !/connectors/
 !/connectors/*.py
+!/remake/
+!/remake/**
+**/__pycache__/

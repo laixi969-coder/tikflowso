@@ -46,6 +46,7 @@ import transcription
 import vision
 import platform_admin
 import control_settings
+from remake import platforms, routes as remake_routes, store as remake_store, works as remake_works
 import research_usage
 import source_reconciliation
 import research_decisions
@@ -81,6 +82,7 @@ def initialize():
         research_usage.init(db)
         research_decisions.init(db)
         ws.init(db)
+        remake_store.init(db)
         assistant_chats.init(db)
         support_cases.init(db)
         platform_admin.init(db,DATABASE)
@@ -227,8 +229,9 @@ class Handler(BaseHTTPRequestHandler):
             scheme=public.scheme if public_host==host else "http"
             if origin and origin!=scheme+"://"+host: raise ws.RequestError(403,"请求来源不匹配")
             size=int(self.headers.get("Content-Length","0"))
-            binary=path in ("/api/transcribe","/api/video-analysis","/api/partners/asset")
+            binary=path in ("/api/transcribe","/api/video-analysis","/api/partners/asset","/api/remakes/upload")
             limit=transcription.LIMIT_BYTES if path in ("/api/transcribe","/api/video-analysis") else 12*1024*1024
+            if path=="/api/remakes/upload": limit=remake_works.media.MAX_BYTES+48000
             if not 0<=size<=limit: raise ws.RequestError(413,"文件超过大小上限")
             if self.headers.get_content_type()!=("application/octet-stream" if binary else "application/json"):
                 raise ws.RequestError(415,"请求内容类型无效")
@@ -280,6 +283,11 @@ class Handler(BaseHTTPRequestHandler):
                         db.commit()
                         return self.reply(200,result)
                     platform_admin.require(db,user)
+                    if action=="platforms":
+                        db.commit()
+                        with model_spend.scope(connect,ws.workspace(user)):
+                            result = platforms.manage(db,0,data) if self.command=="POST" else platforms.listing(db,0)
+                        return self.reply(200,result)
                     if action=="operations" and self.command=="GET": return self.reply(200,operations.overview(db))
                     if action=="retry" and self.command=="POST":
                         if data.get("event"):
@@ -306,6 +314,19 @@ class Handler(BaseHTTPRequestHandler):
                     if self.command=="POST" and action=="prompt":return self.reply(200,platform_admin.save_prompt(data))
                     if self.command=="POST" and action=="jobs":return self.reply(200,platform_admin.launch(db,connect,DATABASE,user,data))
                     raise LookupError("未知管理操作")
+                if path=="/api/model-platforms":
+                    ws.signed_in(user)
+                    db.commit()
+                    with model_spend.scope(connect,ws.workspace(user)):
+                        result = (platforms.manage(db,user["id"],body_json(raw)) if self.command=="POST"
+                                  else platforms.listing(db,user["id"]))
+                    return self.reply(200,result)
+                if user["email"]:
+                    stack.enter_context(platforms.scope(db,user["id"]))
+                if path=="/api/remakes" or path.startswith("/api/remakes/"):
+                    db.commit()
+                    with remake_store.using(connect):
+                        return remake_routes.handle(self,db,user,path,params,raw if isinstance(raw,Path) else body_json(raw))
                 ws.check_source(db,user,params.get("source","demo"))
                 if path=="/api/video-analysis" and self.command=="POST":
                     ws.signed_in(user)
@@ -660,6 +681,10 @@ class Handler(BaseHTTPRequestHandler):
 def worker(stop):
     while not stop.wait(60):
         try:
+            platforms.refresh_one(connect)
+        except Exception:
+            logging.exception("Model catalog refresh failed")
+        try:
             with closing(connect()) as db:
                 feeds.sync_configured(db)
         except Exception:
@@ -709,7 +734,7 @@ def main():
     httpd=request_limits.Server((args.host,args.port),Handler)
     stop=threading.Event()
     threading.Thread(target=worker,args=(stop,),daemon=True).start()
-    for task in (export_jobs.run_one,notifications.run_one,billing.retry_one):
+    for task in (remake_works.run_one,export_jobs.run_one,notifications.run_one,billing.retry_one):
         threading.Thread(target=job_worker,args=(stop,task),daemon=True).start()
     print(f"tikflowso  http://{args.host}:{httpd.server_address[1]}",flush=True)
     try: httpd.serve_forever()

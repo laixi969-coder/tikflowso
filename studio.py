@@ -8,6 +8,7 @@ import urllib.error
 import model_spend
 import privacy
 import transport
+from remake import platforms
 import urllib.request
 from urllib.parse import urlencode
 
@@ -27,11 +28,14 @@ TOOLS = {
 
 
 def model_configured():
+    if platforms.route("text"): return True
     return bool((os.environ.get("TIKFLOWSO_MODEL_URL") and os.environ.get("TIKFLOWSO_MODEL"))
                 or (control_settings.current().get("use_for_text") and vision.status()=="configured"))
 
 
-def destination(tool):
+def destination(tool, images=False):
+    if cfg := platforms.route("vision" if images or tool in ("image_translate","video-analysis","video") else "text"):
+        return transport.model_target(cfg["base"]+"/chat/completions",cfg["model"])
     if (tool in ("image_translate","video-analysis") and vision.status()=="configured"
             or control_settings.current().get("use_for_text") and vision.status()=="configured"):
         return transport.model_target(vision.profile()["base"]+"/chat/completions",vision.model())
@@ -39,6 +43,14 @@ def destination(tool):
 
 
 def infer(instruction, text, images):
+    if cfg := platforms.route("vision" if images else "text"):
+        content = [{"type":"text","text":text}]+[{"type":"image_url","image_url":{"url":img}} for img in images]
+        reply = platforms.invoke(cfg,"chat/completions",{"model":cfg["model"],"messages":[
+            {"role":"system","content":instruction},{"role":"user","content":content}]},role="vision" if images else "text")
+        try:
+            return ident(reply["choices"][0]["message"]["content"],100000)
+        except (KeyError,IndexError,TypeError,ValueError) as exc:
+            raise RequestError(502,"模型没有返回有效文字") from exc
     if control_settings.current().get("use_for_text") and vision.status()=="configured":
         parts=[{"type":"text","text":text}]+[{"type":"image_url","image_url":{"url":image}} for image in images]
         reply=vision.call("chat/completions",{"model":vision.model(),"messages":[{"role":"system","content":instruction},
@@ -49,7 +61,9 @@ def infer(instruction, text, images):
             return answer.strip()
         except (TypeError,ValueError,IndexError,KeyError) as exc:
             raise RequestError(502,"模型没有返回有效文本") from exc
-    url = os.environ["TIKFLOWSO_MODEL_URL"]
+    url = os.getenv("TIKFLOWSO_MODEL_URL","")
+    if not url or not os.getenv("TIKFLOWSO_MODEL"):
+        raise RequestError(503,"请先配置支持当前输入类型的模型")
     if not transport.model_target(url,os.environ["TIKFLOWSO_MODEL"]):
         raise RequestError(503,"模型服务需配置 HTTPS 或本机地址")
     content = [{"type":"text","text":text}]
@@ -139,7 +153,7 @@ def generate(db,data,*,previous=(),owner=None):
     scope = {k:str(data[k]) for k in ("market","source","days","date") if data.get(k)}
     images = data.get("images",[])
     if not isinstance(images,list) or len(images)>6: raise ValueError("最多支持六张图像")
-    dest=destination(tool)
+    dest=destination(tool, bool(images))
     permission=model_spend.policy(db,owner,scope.get("source","demo"),dest) if dest else None
     if dest and permission is None and tool!="agent":
         raise RequestError(403,"此来源尚未授权该模型处理素材，请在账户设置中授权")

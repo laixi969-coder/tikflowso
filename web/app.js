@@ -682,7 +682,7 @@ function boardDiscovery() {
     ["creators","找达人",[["带货达人","creators",{sort:"sales"}],["涨粉达人","creators",{sort:"follower_growth"}],["黑马达人","creators",{segment:"breakout",sort:"growth"}]]],
     ["products","找商品",[["热销商品","products",{sort:"sales"}],["热推商品","products",{segment:"promoted"}],["品类分析","categories",{}]]],
     ["shops","找店铺",[["本地店铺","shops",{segment:"local",sort:"sales"}],["跨境店铺","shops",{segment:"crossborder",sort:"sales"}],["S 店","shops",{segment:"s"}]]],
-    ["videos","找内容",[["带货视频","videos",{sort:"sales"}],["图文","videos",{segment:"image",sort:"sales"}],["视频拆解","tools",{tool:"video"}]]]
+    ["videos","找内容",[["带货视频","videos",{sort:"sales"}],["图文","videos",{segment:"image",sort:"sales"}],["视频拆解","tools",{tool:"video"}],["视频复刻","creative",{tool:"remake"}]]]
   ];
   return '<div class="board-entry">'+searchForm("", "creators", "broad")+
     boardAssistant({...scopeParams(),date:scope.date || meta.date},{esc,href,t:localMessage,icon})+'</div>'+

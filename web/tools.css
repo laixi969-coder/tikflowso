@@ -8,3 +8,32 @@
 
 .tf-form[hidden]{display:none}
 .tf-panel [data-guide][aria-current=page]{background:#e6efde;border-color:#779a78;color:#234e33}
+
+.rm-layout,.rm-work,.rm-pairs {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;align-items:start}
+.rm-work {grid-template-columns:minmax(180px,.65fr) minmax(0,1.35fr)}
+.rm-work aside {position:sticky;top:12px;padding:14px}
+.rm-layout section,.rm-work section,.rm-service {min-width:0}
+.rm .panel,.rm-layout {margin-bottom:16px}
+.rm figure {margin:0}
+.rm video,.rm-pairs img {width:100%;max-height:48vh;aspect-ratio:9/16;object-fit:contain;background:#14171c;border-radius:8px}
+.rm figcaption,.rm-history small,.rm-heading small,.rm-service small {color:var(--muted,#657080);display:block;margin:6px 0}
+.rm-heading,.rm-actions,.rm-example {display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.rm-example img {width:110px;border-radius:8px}
+.rm-shots article,.rm-service,.rm-history a {padding:14px 0;border-bottom:1px solid var(--line,#d7dae0)}
+.rm-shots article {display:grid;grid-template-columns:74px 1fr;gap:14px}
+.rm-shots img,.rm-actors img {width:100%;aspect-ratio:3/4;object-fit:cover;border-radius:6px}
+.rm h3 {margin:.3em 0}
+.rm-service code,.rm-status,.rm-layout {overflow-wrap:anywhere}
+.rm-status {display:block;margin:12px 0}
+.rm-catalog {max-height:220px;overflow:auto}
+.rm-history a {display:block}
+.rm-steps {display:flex;list-style:none;padding:0;gap:10px;margin:14px 0;flex-wrap:wrap}
+.rm-steps li {border-bottom:2px solid var(--line,#d7dae0);padding:5px 10px}
+.rm-steps [aria-current] {font-weight:700;border-color:currentColor}
+.rm-actors {display:grid;grid-template-columns:repeat(auto-fill,minmax(105px,1fr));gap:10px}
+.rm-actors label {padding:8px;border:1px solid var(--line,#d7dae0);border-radius:8px;cursor:pointer}
+.rm-actors label:has(:checked) {border-color:currentColor}
+.rm fieldset {min-width:0;margin:4px 0;padding:14px;border:1px solid var(--line,#d7dae0);border-radius:8px}
+.rm fieldset label {margin-top:8px}
+.rm progress {width:100%}
+@media(max-width:720px){.rm-layout,.rm-work{grid-template-columns:1fr}.rm-work aside{position:static}.rm-work aside video{max-height:30vh}}

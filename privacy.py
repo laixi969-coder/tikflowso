@@ -42,6 +42,19 @@ def erase(db, uid, email):
     remove("partner_files","id IN (SELECT id FROM partner_library WHERE owner=?)",one)
     if has(db,"partner_files") and "uploader" in {r[1] for r in db.execute("PRAGMA table_info(partner_files)")}:
         remove("partner_files","uploader=?",one)
+    if has(db,"model_platforms"):
+        refs = [r[0] for r in db.execute("SELECT secret FROM model_platforms WHERE owner=?",one)]
+        remove("model_platforms","owner=?",one)
+        db_path = db.execute("PRAGMA database_list").fetchone()[2]
+        if refs and db_path and (sidecar := Path(db_path).with_suffix(".providers.json")).exists():
+            from remake.platforms import credentials
+            credentials(remove=refs,path=sidecar)
+    if has(db,"video_remakes"):
+        for table in ("remake_media","remake_segments"):
+            remove(table,"remake_id IN (SELECT id FROM video_remakes WHERE project_id=?)",one)
+        remove("remake_jobs","user_id=? OR work IN (SELECT id FROM video_remakes WHERE project_id=?)",(uid,uid))
+        remove("video_remakes","project_id=?",one)
+        remove("remake_actors","project_id=?",one)
     remove("export_jobs","owner=? OR uid=?",(uid,uid))
     remove("research_decisions","owner=? OR author=?",(uid,uid))
     for table in ("favorites","ranking_presets","saved_topics","creator_contacts","monitors","alerts","imports",
