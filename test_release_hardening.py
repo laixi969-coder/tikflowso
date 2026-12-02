@@ -86,6 +86,116 @@ class ReleaseControls(unittest.TestCase):
         with self.assertRaises(ws.RequestError): account_security.limit_attempt(self.db,"synthetic","local-test")
         account_security.limit_attempt(self.db,"different","local-test")
 
+    def test_guest_registration_can_be_committed_only_once(self):
+        guest = ws.guest(self.db)
+        first = {"email":"first@example.invalid", "password":"initial-password"}
+        other = {"email":"second@example.invalid", "password":"another-password"}
+        with self.db:
+            uid = ws.authenticate(self.db, "register", first, guest)
+        with self.assertRaises(ws.RequestError) as conflict, self.db:
+            ws.authenticate(self.db, "register", other, guest)
+        self.assertEqual(conflict.exception.status, 409)
+        self.assertEqual(ws.authenticate(self.db, "login", first, guest), uid)
+        self.assertEqual(ws.get_user(self.db, uid)["email"], first["email"])
+
+    def test_reset_invalidates_a_pending_password_check(self):
+        guest = ws.guest(self.db)
+        original = {"email":"reset@example.invalid", "password":"original-password"}
+        replacement = {**original, "password":"replacement-password"}
+        with self.db:
+            uid = ws.authenticate(self.db, "register", original, guest)
+            reset = account_security.reset_token(self.db, uid)
+        derive = ws.derive
+
+        def reset_after_hash(password, salt):
+            result = derive(password, salt)
+            with closing(self.connect()) as other, other, patch.object(ws, "derive", derive):
+                account_security.reset_password(other, reset, replacement["password"])
+            return result
+
+        with patch.object(ws, "derive", side_effect=reset_after_hash), self.assertRaises(ws.RequestError) as denied, self.db:
+            ws.authenticate(self.db, "login", original, guest)
+        self.assertEqual(denied.exception.status, 401)
+        self.assertEqual(ws.authenticate(self.db, "login", replacement, guest), uid)
+
+    def test_invitation_redemption_uses_current_membership(self):
+        with self.db:
+            self.db.execute("UPDATE users SET plan='team' WHERE id IN (1,2)")
+            member = ws.guest(self.db)
+            account = {"email":"member@example.invalid", "password":"fixture-password"}
+            uid = ws.authenticate(self.db, "register", account, member)
+            before_join = ws.get_user(self.db, uid)
+            invites = [ws.invite(self.db, ws.get_user(self.db, owner), account) for owner in (1, 2)]
+        with self.db:
+            ws.join(self.db, before_join, invites[0])
+        with self.assertRaises(ws.RequestError) as conflict, self.db:
+            ws.join(self.db, before_join, invites[1])
+        self.assertEqual(conflict.exception.status, 409)
+        self.assertEqual(ws.workspace(ws.get_user(self.db, uid)), 1)
+
+    def test_attachment_write_rechecks_ownership_after_scan(self):
+        path = "/api/partners/library"
+        item = {"kind":"asset", "name":"Fixture", "url":"https://example.invalid/file", "rights":"fixture"}
+        with self.db:
+            ident = partnerships.handle(self.db, self.a, path, "POST", item)["id"]
+
+        def replace_entry(*args):
+            with closing(self.connect()) as other, other:
+                partnerships.handle(other, self.a, path, "POST", {"id":ident, "action":"remove"})
+                replacement = partnerships.handle(other, self.b, path, "POST", item)
+                self.assertEqual(replacement["id"], ident)
+            return "text"
+
+        with patch.object(partnerships.asset_checks, "inspect", side_effect=replace_entry), \
+             self.assertRaises(LookupError), self.db:
+            partnerships.asset(self.db, self.a, ident, b"fixture", "fixture.txt")
+        self.assertIsNone(self.db.execute("SELECT id FROM partner_files WHERE id=?", (ident,)).fetchone())
+        with self.db:
+            partnerships.asset(self.db, self.b, ident, b"current file", "current.txt")
+            self.db.execute("UPDATE users SET owner=? WHERE id=?", (self.b["id"], self.a["id"]))
+        member = ws.get_user(self.db, self.a["id"])
+
+        def remove_member(*args):
+            with closing(self.connect()) as other, other:
+                other.execute("UPDATE users SET owner=NULL WHERE id=?", (member["id"],))
+            return "text"
+
+        with patch.object(partnerships.asset_checks, "inspect", side_effect=remove_member), \
+             self.assertRaises(LookupError), self.db:
+            partnerships.asset(self.db, member, ident, b"updated file", "updated.txt")
+        with self.assertRaises(LookupError), self.db:
+            partnerships.asset(self.db, member, ident)
+        self.assertEqual(partnerships.asset(self.db, self.b, ident)["bytes"], b"current file")
+
+    def test_attachment_stays_bound_to_the_original_asset_after_schema_upgrade(self):
+        path = "/api/partners/library"
+        item = {"kind":"asset", "name":"Fixture", "url":"https://example.invalid/file", "rights":"fixture"}
+        with self.db:
+            ident = partnerships.handle(self.db, self.a, path, "POST", item)["id"]
+            self.db.execute("ALTER TABLE partner_library DROP COLUMN creation_key")
+        partnerships.init(self.db)
+        original = partnerships.require_asset(self.db, self.a, ident)
+        with self.db:
+            partnerships.asset(self.db, self.a, ident, b"old item", "old.txt", expected=original)
+
+        def replace_during_scan(*args):
+            with closing(self.connect()) as other, other:
+                partnerships.handle(other, self.a, path, "POST", {"id":ident, "action":"remove"})
+                self.assertEqual(partnerships.handle(other, self.a, path, "POST", item)["id"], ident)
+            return "text"
+
+        with patch.object(partnerships.asset_checks, "inspect", side_effect=replace_during_scan), \
+             self.assertRaises(LookupError), self.db:
+            partnerships.asset(self.db, self.a, ident, b"late file", "late.txt", expected=original)
+        with patch.object(partnerships.asset_checks, "inspect") as scan, self.assertRaises(LookupError), self.db:
+            partnerships.asset(self.db, self.a, ident, b"late body", "body.txt", expected=original)
+        scan.assert_not_called()
+        with self.assertRaises(LookupError), self.db:
+            partnerships.asset(self.db, self.a, ident)
+        with self.db:
+            partnerships.asset(self.db, self.a, ident, b"new item", "new.txt")
+            self.assertEqual(partnerships.asset(self.db, self.a, ident)["bytes"], b"new item")
+
     def test_split_payment_and_refunds_reconcile_exactly(self):
         self.db.execute("INSERT INTO billing_customers(user_id,customer_id,create_key) VALUES(2,'cus','local')")
         self.db.execute("INSERT INTO partner_referrals VALUES(2,1,1000,1)")
@@ -128,6 +238,135 @@ class ReleaseControls(unittest.TestCase):
             self.assertNotIn("private draft",provider.call_args.args[1])
             self.assertIsNone(model_spend.policy(self.db,1,"business","https://other.invalid other"))
             self.assertIsNone(model_spend.policy(self.db,2,"business",studio.destination("agent")))
+
+    def test_chat_uses_text_permission_and_redacts_workspace_keys(self):
+        assistant_chats.init(self.db)
+        analytics.import_rows(self.db, [self.fact], "private-research", owner=1)
+        key = ws.keys(self.db, self.a, {})["key"]
+        ask = {"text":"商品销量，密钥"+key, "market":"CN", "source":"private-research",
+               "images":["data:image/png;base64,iVBORw0KGgo="]}
+        routes = {role:{"base":f"https://{role}.example.invalid/v1", "model":role} for role in ("vision", "text")}
+        reply = {"choices":[{"message":{"content":"synthetic answer"}}]}
+        with patch.object(studio.platforms, "route", side_effect=routes.get), \
+             patch.object(studio.platforms, "invoke", return_value=reply) as send:
+            grant = "INSERT INTO research_permissions VALUES(1, 'private-research', ?, 1, 1)"
+            self.db.execute(grant, (studio.destination("image_translate"),))
+            local = assistant_chats.answer(self.db, self.a, ask)
+            send.assert_not_called()
+            self.db.execute(grant, (studio.destination("agent"),))
+            result = assistant_chats.answer(self.db, self.a, {**ask, "chat":local["chat"]})
+            self.assertEqual(result["result"], "synthetic answer")
+            cfg, _, body = send.call_args.args
+            self.assertEqual(cfg, routes["text"])
+            content = body["messages"][-1]["content"]
+            self.assertEqual([part["type"] for part in content], ["text"])
+            self.assertIn("[credential]", content[0]["text"])
+            self.assertNotIn(key, content[0]["text"])
+        stored = self.db.execute("SELECT c.title,t.question,t.response FROM assistant_chats c "
+                                 "JOIN assistant_turns t ON t.chat=c.id WHERE c.id=?", (local["chat"],))
+        for row in stored:
+            self.assertIn("[credential]", row["question"])
+            self.assertNotIn(key, "".join(row))
+
+    def test_export_revocation_hides_history_and_stops_queued_reads(self):
+        analytics.import_rows(self.db, [self.fact], "revocable", owner=1)
+        def queue(source, request_key):
+            with self.db:
+                return export_jobs.submit(self.db, self.a, {"request_key":request_key,
+                                          "params":{"source":source, "market":"CN"}})["job"]
+        published = queue("revocable", "first")
+        self.assertTrue(export_jobs.run_one(self.connect))
+        pending = queue("revocable", "second")
+        demo = queue("demo", "public")
+        self.assertEqual({j["job"] for j in export_jobs.listing(self.db, self.a)["items"]}, {published, pending, demo})
+        with self.db:
+            source_policy.set_access(self.db, "revocable")
+        self.assertEqual([j["job"] for j in export_jobs.listing(self.db, self.a)["items"]], [demo])
+        with self.assertRaises(ws.RequestError):
+            export_jobs.file_for(self.db, self.a, published)
+        with patch.object(analytics, "ranking_rows", wraps=analytics.ranking_rows) as read:
+            self.assertTrue(export_jobs.run_one(self.connect))
+            read.assert_not_called()
+        state, file = self.db.execute("SELECT state,file FROM export_jobs WHERE job=?", (pending,)).fetchone()
+        self.assertEqual((state, file), ("failed", None))
+
+    def test_download_opens_an_authorized_snapshot_and_checks_current_membership(self):
+        with self.db:
+            self.db.execute("UPDATE users SET owner=2 WHERE id=1")
+            member = ws.get_user(self.db, 1)
+            analytics.import_rows(self.db, [self.fact], "team-export", owner=2)
+            job = export_jobs.submit(self.db, member, {"request_key":"download",
+                                     "params":{"source":"team-export", "market":"CN"}})["job"]
+        self.assertTrue(export_jobs.run_one(self.connect))
+        check_source = ws.check_source
+        def check_in_snapshot(db, user, source):
+            self.assertTrue(db.in_transaction)
+            return check_source(db, user, source)
+        with patch.object(ws, "check_source", side_effect=check_in_snapshot):
+            size, blob = export_jobs.file_for(self.db, member, job)
+            with blob:
+                data = blob.read()
+        self.assertEqual(size, len(data))
+        self.assertIn(b"team-export", data)
+        with self.db:
+            self.db.execute("UPDATE users SET owner=NULL WHERE id=1")
+        self.assertEqual(export_jobs.listing(self.db, member)["items"], [])
+        with self.assertRaises(LookupError):
+            export_jobs.file_for(self.db, member, job)
+
+    def test_delayed_answer_stays_in_its_original_conversation(self):
+        assistant_chats.init(self.db)
+        ask = {"text":"first question", "source":"demo"}
+        reply = {"result":"fixture", "references":[]}
+        for replacement_owner in (self.a, self.b):
+            with self.subTest(owner=replacement_owner["id"]):
+                with patch.object(studio, "generate", return_value=reply), self.db:
+                    chat = assistant_chats.answer(self.db, self.a, ask)["chat"]
+                def replace_conversation(*args, **kwargs):
+                    with closing(self.connect()) as other, other:
+                        assistant_chats.remove(other, self.a, chat)
+                        with patch.object(studio, "generate", return_value=reply):
+                            replacement = assistant_chats.answer(other, replacement_owner, {"text":"new conversation"})
+                        self.assertEqual(replacement["chat"], chat)
+                    return {"result":"late answer", "references":[]}
+
+                with patch.object(studio, "generate", side_effect=replace_conversation), \
+                     self.assertRaises(LookupError), self.db:
+                    assistant_chats.answer(self.db, self.a, {"chat":chat, "text":"private follow-up"})
+                saved = assistant_chats.history(self.db, replacement_owner, chat)
+                self.assertEqual([t["question"] for t in saved["turns"]], ["new conversation"])
+
+    def test_revoked_research_is_not_published_after_generation(self):
+        assistant_chats.init(self.db)
+        with self.db:
+            analytics.import_rows(self.db, [self.fact], "private-brief", owner=1)
+        def revoke_source(*args, **kwargs):
+            with closing(self.connect()) as other, other:
+                source_policy.set_access(other, "private-brief")
+            return {"result":"late result","references":[]}
+
+        with patch.object(studio, "generate", side_effect=revoke_source), self.assertRaises(ws.RequestError) as denied, self.db:
+            assistant_chats.answer(self.db, self.a, {"text":"fixture", "source":"private-brief", "market":"CN"})
+        self.assertEqual(denied.exception.status, 403)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM assistant_chats").fetchone()[0], 0)
+
+    def test_existing_chat_can_continue_after_schema_upgrade(self):
+        self.db.execute("CREATE TABLE assistant_chats(id INTEGER PRIMARY KEY,uid INTEGER,owner INTEGER,title TEXT,updated INTEGER)")
+        self.db.execute("CREATE TABLE assistant_turns(id INTEGER PRIMARY KEY,chat INTEGER,scope TEXT,question TEXT,response TEXT)")
+        key = ws.keys(self.db, self.a, {})["key"]
+        prefix = "saved question " * 4
+        question = prefix + key
+        self.db.execute("INSERT INTO assistant_chats VALUES(10,1,1,?,0)", (question[:80],))
+        self.db.execute("INSERT INTO assistant_turns VALUES(1,10,?,?,?)",
+                        (json.dumps({"source":"demo"}), question, json.dumps({"result":key})))
+        assistant_chats.init(self.db)
+        with patch.object(studio, "generate", return_value={"result":"ok"}), self.db:
+            result = assistant_chats.answer(self.db, self.a, {"chat":10, "text":"next question"})
+        self.assertEqual(result["chat"], 10)
+        history = assistant_chats.history(self.db, self.a, 10)
+        self.assertEqual((history["title"], history["turns"][1]["question"]), (prefix+"[credential]", "next question"))
+        saved = self.db.execute("SELECT question,response FROM assistant_turns WHERE id=1").fetchone()
+        self.assertEqual((saved["question"], json.loads(saved["response"])["result"]), (prefix+"[credential]", "[credential]"))
 
     def test_subrequest_budget_survives_uncertain_completion(self):
         url="https://model.example.invalid/chat/completions"
@@ -216,6 +455,10 @@ class ReleaseControls(unittest.TestCase):
         self.db.execute("INSERT INTO support_messages VALUES(1,1,1,0,'private',1,'entry')")
         analytics.import_rows(self.db,[self.fact],"first",owner=1)
         analytics.import_rows(self.db,[self.fact],"second",owner=2)
+        analytics.import_rows(self.db,[self.fact],"ws-1-uploaded",owner=1)
+        self.db.execute("INSERT INTO imports(owner,source,count) VALUES(1,'ws-1-uploaded',1)")
+        source_policy.set_access(self.db,"ws-1-uploaded")
+        analytics.import_rows(self.db,[self.fact],"ws-1-unassigned")
         token=ws.issue_session(self.db,1)
         self.db.commit()
         snapshot=sqlite3.connect(":memory:"); self.addCleanup(snapshot.close)
@@ -224,9 +467,11 @@ class ReleaseControls(unittest.TestCase):
         with self.db: privacy.request(self.db,"owner@example.invalid",journal)
         self.assertIsNone(ws.session(self.db,token))
         self.assertIsNone(self.db.execute("SELECT 1 FROM support_messages").fetchone())
-        self.assertEqual([r[0] for r in self.db.execute("SELECT DISTINCT source FROM analytics_daily WHERE source!='demo'")],["second"])
         self.assertEqual(privacy.replay(snapshot,journal),1)
         self.assertEqual(privacy.replay(snapshot,journal),0)
+        for copy in (self.db, snapshot):
+            self.assertEqual({r[0] for r in copy.execute("SELECT DISTINCT source FROM analytics_daily WHERE source!='demo'")},
+                             {"second", "ws-1-unassigned"})
         self.assertIsNone(snapshot.execute("SELECT email FROM users WHERE id=1").fetchone()[0])
         self.assertEqual(snapshot.execute("SELECT email FROM users WHERE id=2").fetchone()[0],"peer@example.invalid")
         with self.assertRaises(ValueError):analytics.import_rows(self.db,[self.fact],"new-source",owner=1)
@@ -237,7 +482,7 @@ class ReleaseControls(unittest.TestCase):
         import hmac
         assistant_chats.init(self.db)
         analytics.import_rows(self.db,[self.fact],"new-source",owner=1)
-        self.db.execute("INSERT INTO assistant_chats VALUES(1,1,1,'private title',0)")
+        self.db.execute("INSERT INTO assistant_chats(id,uid,owner,title,updated) VALUES(1,1,1,'private title',0)")
         self.db.execute("INSERT INTO assistant_turns VALUES(1,1,?,'private question','{}')",(json.dumps({"source":"new-source"}),))
         notifications.record(self.db,{"owner":1,"mid":1,"source":"new-source","name":"monitor","metric":"sales","threshold":1},"2026-11-01",2)
         hit=notifications.inbox(self.db,1)["items"][0]["aid"]

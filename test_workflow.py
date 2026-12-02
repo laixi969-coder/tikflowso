@@ -328,10 +328,20 @@ class WorkflowTests(unittest.TestCase):
         row={**rows[0],"source":src}
         for _ in range(2): self.call(owner,"/api/favorites",row)
         self.assertEqual(len(self.call(owner,"/api/favorites")["items"]),1)
+        # A second workspace has a monitor pending its next scheduled sample.
+        with closing(server.connect()) as db, db:
+            peer = server.ws.guest(db)
+            server.ws.mutate_list(db, peer, "monitors", {"market":"US","source":"demo","kind":"products","id":"p01"})
+            peer_monitor = db.execute("SELECT mid FROM monitors WHERE owner=?", (peer["id"],)).fetchone()[0]
         self.call(owner,"/api/monitors",{**row,"threshold":12})
         self.call(owner,"/api/import",{**payload,"rows":[{**rows[0],"sales":14}]})
         reading=self.call(owner,"/api/monitors")["items"][0]["readings"]
         self.assertEqual([(r["value"],r["hit"]) for r in reading],[(14,1)])
+        with closing(server.connect()) as db, db:
+            readings = "SELECT COUNT(*) FROM readings WHERE mid=?"
+            self.assertEqual(db.execute(readings, (peer_monitor,)).fetchone()[0], 0)
+            server.ws.sample(db)
+            self.assertGreater(db.execute(readings, (peer_monitor,)).fetchone()[0], 0)
         bad=[{**rows[0],"sales":8},{**rows[0],"sales":-2}]
         self.call(owner,"/api/import",{**payload,"rows":bad},expected=400)
         exp=self.call(owner,"/api/export?source="+src)

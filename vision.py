@@ -155,14 +155,22 @@ def checked_text(value):
     return value.strip()
 
 
-def translate(image,target):
-    if not isinstance(target,str) or not 0<len(target.strip())<=80: raise ValueError("请指定目标语言")
+def decode_image(image):
     if not isinstance(image,str) or not re.fullmatch(r'data:image/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+',image):
         raise ValueError("需要 PNG、JPEG 或 WebP 图片")
     encoded=image.split(",",1)[1]
-    data=base64.b64decode(encoded,validate=True)
+    try:
+        data=base64.b64decode(encoded,validate=True)
+    except ValueError as exc:
+        raise ValueError("图片编码无效") from exc
     if not data.startswith((b'\x89PNG\r\n\x1a\n',b'\xff\xd8\xff')) and not (data[:4]==b"RIFF" and data[8:12]==b"WEBP"):
         raise ValueError("图片内容无法识别")
+    return data
+
+
+def translate(image,target):
+    if not isinstance(target,str) or not 0<len(target.strip())<=80: raise ValueError("请指定目标语言")
+    data=decode_image(image)
     with inference_slot(),tempfile.TemporaryDirectory() as folder:
         executable=ROOT/".data/vision/vision-ocr"
         if executable.is_file():

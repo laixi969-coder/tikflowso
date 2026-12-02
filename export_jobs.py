@@ -12,6 +12,8 @@ import workspace as ws
 FIELDS = ("market","source","date","days","currency","rank","id","kind","name","category",
           "gmv","sales","views","followers","follower_growth","growth","orders","refund_units","gmv_estimated")
 SUMMARY = "job,state,created,finished,rows,error,params"
+CURRENT_MEMBERSHIP = """EXISTS (SELECT 1 FROM users u WHERE u.id=export_jobs.uid
+                                AND COALESCE(u.owner,u.id)=export_jobs.owner)"""
 RETENTION = 7 * 86400
 
 
@@ -62,17 +64,28 @@ def submit(db,user,data):
 
 def listing(db,user):
     return {"items":[{**dict(r),"params":json.loads(r["params"])} for r in db.execute(
-        f"SELECT {SUMMARY} FROM export_jobs WHERE uid=? AND owner=? ORDER BY job DESC LIMIT 100",
-        (user["id"],ws.workspace(user)))]}
+        f"""SELECT {SUMMARY} FROM export_jobs WHERE uid=? AND owner=? AND {CURRENT_MEMBERSHIP}
+            AND COALESCE(json_extract(params,'$.source'),'demo') IN ({analytics.source_policy.VISIBLE})
+            ORDER BY job DESC LIMIT 100""", (user["id"],ws.workspace(user),ws.workspace(user)))]}
 
 
 def file_for(db,user,job):
-    row=db.execute("SELECT state,length(file),params FROM export_jobs WHERE uid=? AND owner=? AND job=?",
-                   (user["id"],ws.workspace(user),job)).fetchone()
-    if not row: raise LookupError("未找到导出任务")
-    ws.check_source(db,user,json.loads(row["params"]).get("source","demo"))
-    if row["state"]!="ready": raise ws.RequestError(409,"导出文件尚不可用")
-    return row[1], db.blobopen("export_jobs","file",job,readonly=True)
+    with ws.read_snapshot(db):
+        row=db.execute(f"""SELECT state,length(file),params FROM export_jobs
+                           WHERE uid=? AND owner=? AND job=? AND {CURRENT_MEMBERSHIP}""",
+                       (user["id"],ws.workspace(user),job)).fetchone()
+        if not row: raise LookupError("未找到导出任务")
+        ws.check_source(db,user,json.loads(row["params"]).get("source","demo"))
+        if row["state"]!="ready": raise ws.RequestError(409,"导出文件尚不可用")
+        return row[1], db.blobopen("export_jobs","file",job,readonly=True)
+
+
+def authorized_user(db, job, params):
+    user = ws.get_user(db, job["uid"])
+    if not user or ws.workspace(user) != job["owner"]:
+        raise ValueError("工作区权限已变更")
+    ws.check_source(db, user, params.get("source", "demo"))
+    return user
 
 
 def run_one(connect):
@@ -91,6 +104,7 @@ def run_one(connect):
                 # Keep the read snapshot and the disk sort independent from quota and job writes.
                 with closing(connect()) as reader, closing(sqlite3.connect(tmp+"/sort.db")) as spool:
                     reader.execute("BEGIN")
+                    authorized_user(reader, job, params)
                     scope=analytics.scope_for(reader,params)
                     metric,rows=analytics.ranking_rows(reader,scope,params)
                     spool.execute("CREATE TABLE spool(metric NUMERIC,id TEXT,record TEXT)")
@@ -109,9 +123,7 @@ def run_one(connect):
                                     WHERE job=? AND lease=? AND state='running'""",
                                     (length,count,ws.now(),job["job"],token))
                     if not done.rowcount: return True
-                    user=ws.get_user(db,job["uid"])
-                    if not user or ws.workspace(user)!=job["owner"]: raise ValueError("工作区权限已变更")
-                    ws.check_source(db,user,params.get("source","demo"))
+                    user=authorized_user(db,job,params)
                     ws.consume(db,user,"export_rows",count)
                     with db.blobopen("export_jobs","file",job["job"]) as blob:
                         while block:=source.read(65536): blob.write(block)

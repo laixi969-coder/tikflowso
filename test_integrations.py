@@ -1,3 +1,4 @@
+import base64
 import json
 import sqlite3
 import unittest
@@ -57,6 +58,21 @@ class AdapterTests(unittest.TestCase):
         self.assertEqual(reply["blocks"],[block])
         with self.assertRaises(workspace.RequestError):
             studio.translation_regions(json.dumps({"blocks":[{**block,"box":[0.9,0,0.5,1]}]}))
+
+    def test_model_input_accepts_embedded_images_only(self):
+        image = studio.vision.ROOT / "qa/samples/vision/en.png"
+        inline = "data:image/png;base64," + base64.b64encode(image.read_bytes()).decode("ascii")
+        cfg = {"model":"fixture-vision"}
+        response = {"choices":[{"message":{"content":"ok"}}]}
+        with patch.object(studio.platforms, "route", return_value=cfg), \
+             patch.object(studio.platforms, "invoke", return_value=response) as send:
+            for value in ("https://images.example.invalid/photo.png", "data:image/png;base64,YQ=="):
+                with self.subTest(value=value), self.assertRaises(ValueError):
+                    studio.infer("describe", "fixture", [value])
+            send.assert_not_called()
+            self.assertEqual(studio.infer("describe", "fixture", [inline]), "ok")
+            content = send.call_args.args[2]["messages"][1]["content"]
+            self.assertEqual(content[1]["image_url"]["url"], inline)
 
 
 if __name__=="__main__": unittest.main()

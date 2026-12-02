@@ -9,7 +9,12 @@ import secrets
 import sqlite3
 import time
 
-_CREDENTIAL = re.compile(r"(?i)\b(?:bearer\s+[a-z0-9._~+/=-]{12,}|(?:sk[-_](?:live_|test_|proj-)?|ghp_|github_pat_|whsec_|tfs_)[a-z0-9_-]{12,})")
+_WORKSPACE_KEY = re.compile(r"tf_[A-Za-z0-9_-]{43}")
+_CREDENTIAL = re.compile(
+    _WORKSPACE_KEY.pattern + r"|\b(?:bearer\s+[a-z0-9._~+/=-]{12,}|"
+    r"(?:sk[-_](?:live_|test_|proj-)?|ghp_|github_pat_|whsec_|tfs_)[a-z0-9_-]{12,})",
+    re.IGNORECASE,
+)
 _EMAIL = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}(?![\w.-])")
 
 
@@ -19,6 +24,20 @@ def scrub(value):
     if isinstance(value,list): return [scrub(item) for item in value]
     if isinstance(value,dict): return {key:scrub(v) for key,v in value.items()}
     return value
+
+
+def redact_stored_chat_keys(db):
+    # A legacy title may contain just the first 80 characters of a question, cutting a key in two.
+    db.create_function("redact_workspace_key", 1, lambda value: _WORKSPACE_KEY.sub("[credential]", value))
+    try:
+        db.execute("""UPDATE assistant_chats AS c SET title=COALESCE(
+            (SELECT substr(redact_workspace_key(question),1,80) FROM assistant_turns
+             WHERE chat=c.id AND substr(question,1,80)=c.title ORDER BY id LIMIT 1),
+            redact_workspace_key(c.title)) WHERE instr(c.title,'tf_')>0""")
+        db.execute("""UPDATE assistant_turns SET question=redact_workspace_key(question), response=redact_workspace_key(response)
+                      WHERE instr(question,'tf_')>0 OR instr(response,'tf_')>0""")
+    finally:
+        db.create_function("redact_workspace_key", 1, None)
 
 
 def has(db, table):
@@ -57,7 +76,7 @@ def erase(db, uid, email):
         remove("remake_actors","project_id=?",one)
     remove("export_jobs","owner=? OR uid=?",(uid,uid))
     remove("research_decisions","owner=? OR author=?",(uid,uid))
-    for table in ("favorites","ranking_presets","saved_topics","creator_contacts","monitors","alerts","imports",
+    for table in ("favorites","ranking_presets","saved_topics","creator_contacts","monitors","alerts",
                   "api_minutes","partner_library","notification_preferences","research_permissions","research_runs",
                   "research_days","research_details","deleted_items","monitor_slot_requests"):
         remove(table,"owner=?",one)
@@ -70,7 +89,12 @@ def erase(db, uid, email):
         remove("login_attempts","bucket=?",(hashlib.sha256(("account:"+email.casefold()).encode()).hexdigest(),))
     if has(db,"analytics_sources"):
         if has(db,"source_policy"):
-            sources=[r[0] for r in db.execute("SELECT source FROM source_policy WHERE owner=?",one)]
+            sources={r[0] for r in db.execute("SELECT source FROM source_policy WHERE owner=?",one)}
+            if has(db,"imports"):
+                # Holding a source clears its access owner. Successful web uploads retain its provenance.
+                sources.update(r[0] for r in db.execute("""SELECT DISTINCT i.source FROM imports i
+                    JOIN source_policy p ON p.source=i.source WHERE i.owner=? AND i.count>0
+                    AND i.source GLOB ? AND p.visibility='held'""", (uid, f"ws-{uid}-*")))
         else:
             sources=[r[0] for r in db.execute("SELECT id FROM analytics_sources WHERE id GLOB ?",(f"ws-{uid}-*",))]
         for source in sources:
@@ -79,6 +103,7 @@ def erase(db, uid, email):
                 remove(table,"source=?",(source,))
             remove("analytics_sources","id=?",(source,))
             remove("source_policy","source=?",(source,))
+    remove("imports","owner=?",one)
     db.execute("UPDATE users SET owner=NULL WHERE owner=?",one)
     db.execute("UPDATE users SET name='已注销账户',email=NULL,password=NULL,owner=NULL,plan='free' WHERE id=?",one)
 

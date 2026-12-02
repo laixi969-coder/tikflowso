@@ -43,6 +43,8 @@ def ticket(db,user,ident,operator):
 
 def handle(db,user,data,*,operator=False,write=False):
     ws.signed_in(user)
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
     if operator: platform_admin.require(db,user)
     uid = user["id"]
     ident = ticket_id(data["id"]) if "id" in data else None
@@ -52,7 +54,6 @@ def handle(db,user,data,*,operator=False,write=False):
         message = ws.ident(data.get("message"),4000)
         subject = ws.ident(data.get("subject"),120) if ident is None else None
         if operator and not ident: raise ValueError("需要工单编号")
-        if not db.in_transaction: db.execute("BEGIN IMMEDIATE")
         prior = db.execute("SELECT ticket,body FROM support_messages WHERE uid=? AND nonce=?",(uid,nonce)).fetchone()
         if prior:
             if (ident and prior[0]!=ident) or prior[1]!=message:

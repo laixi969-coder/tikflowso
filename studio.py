@@ -1,5 +1,4 @@
 """Research assistant and creative tools. Optional multimodal model over HTTPS."""
-import base64
 import math
 import json
 import os
@@ -34,7 +33,9 @@ def model_configured():
 
 
 def destination(tool, images=False):
-    if cfg := platforms.route("vision" if images or tool in ("image_translate","video-analysis","video") else "text"):
+    # Research queries send text and database evidence, even when the client includes an attachment.
+    visual = tool in ("image_translate", "video-analysis", "video") or (images and tool != "agent")
+    if cfg := platforms.route("vision" if visual else "text"):
         return transport.model_target(cfg["base"]+"/chat/completions",cfg["model"])
     if (tool in ("image_translate","video-analysis") and vision.status()=="configured"
             or control_settings.current().get("use_for_text") and vision.status()=="configured"):
@@ -43,8 +44,10 @@ def destination(tool, images=False):
 
 
 def infer(instruction, text, images):
+    for image in images:
+        vision.decode_image(image)
+    content = [{"type":"text","text":text}]+[{"type":"image_url","image_url":{"url":img}} for img in images]
     if cfg := platforms.route("vision" if images else "text"):
-        content = [{"type":"text","text":text}]+[{"type":"image_url","image_url":{"url":img}} for img in images]
         reply = platforms.invoke(cfg,"chat/completions",{"model":cfg["model"],"messages":[
             {"role":"system","content":instruction},{"role":"user","content":content}]},role="vision" if images else "text")
         try:
@@ -52,9 +55,8 @@ def infer(instruction, text, images):
         except (KeyError,IndexError,TypeError,ValueError) as exc:
             raise RequestError(502,"模型没有返回有效文字") from exc
     if control_settings.current().get("use_for_text") and vision.status()=="configured":
-        parts=[{"type":"text","text":text}]+[{"type":"image_url","image_url":{"url":image}} for image in images]
         reply=vision.call("chat/completions",{"model":vision.model(),"messages":[{"role":"system","content":instruction},
-                          {"role":"user","content":parts}]},timeout=120)
+                          {"role":"user","content":content}]},timeout=120)
         try:
             answer=reply["choices"][0]["message"]["content"]
             if not isinstance(answer,str) or not answer.strip(): raise ValueError
@@ -66,13 +68,6 @@ def infer(instruction, text, images):
         raise RequestError(503,"请先配置支持当前输入类型的模型")
     if not transport.model_target(url,os.environ["TIKFLOWSO_MODEL"]):
         raise RequestError(503,"模型服务需配置 HTTPS 或本机地址")
-    content = [{"type":"text","text":text}]
-    for img in images:
-        if not isinstance(img,str) or not re.fullmatch(r'data:image/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+',img):
-            raise ValueError("图片编码无效")
-        try: base64.b64decode(img.partition(",")[2],validate=True)
-        except ValueError as exc: raise ValueError("图片编码无效") from exc
-        content.append({"type":"image_url","image_url":{"url":img}})
     body = {"model":os.environ["TIKFLOWSO_MODEL"],"messages":[{"role":"system","content":instruction},{"role":"user","content":content}],"max_tokens":1800}
     headers = {"Content-Type":"application/json"}
     if os.environ.get("TIKFLOWSO_MODEL_KEY"):

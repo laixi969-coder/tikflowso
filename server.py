@@ -224,6 +224,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(200,file.read_bytes(),mimetypes.guess_type(file.name)[0] or "application/octet-stream")
         params={k:v[-1] for k,v in parse_qs(req.query).items()}
         raw=b""
+        original_asset=None
         if self.command=="POST":
             origin=self.headers.get("Origin")
             scheme=public.scheme if public_host==host else "http"
@@ -245,8 +246,7 @@ class Handler(BaseHTTPRequestHandler):
                         if path!="/api/transcribe": ws.signed_in(actor)
                         if path in ("/api/import","/api/normalize-snapshots"): ws.admin(actor)
                         if path=="/api/partners/asset":
-                            if not pre.execute("SELECT 1 FROM partner_library WHERE id=? AND owner=? AND kind='asset'",(int(params.get("id",0)),ws.workspace(actor))).fetchone():
-                                raise LookupError("未找到授权素材")
+                            original_asset=partnerships.require_asset(pre,actor,int(params.get("id",0)))
                     principal=("workspace",ws.workspace(actor)) if actor and actor["email"] else ("address",self.client_address[0])
                 stack.enter_context(request_limits.admit(principal))
             raw=request_limits.receive(self,size,binary,stack)
@@ -340,7 +340,8 @@ class Handler(BaseHTTPRequestHandler):
                 if path=="/api/partners/asset":
                     asset_id=int(params.get("id","0"))
                     if self.command=="POST":
-                        data=partnerships.asset(db,user,asset_id,raw.read_bytes(),params.get("name",""),params.get("expires",""))
+                        data=partnerships.asset(db,user,asset_id,raw.read_bytes(),params.get("name",""),
+                                                params.get("expires",""),expected=original_asset)
                         db.commit()
                         return self.reply(200,data)
                     file=partnerships.asset(db,user,asset_id)
@@ -350,6 +351,9 @@ class Handler(BaseHTTPRequestHandler):
                     if path=="/api/exports/file":
                         size,blob=export_jobs.file_for(db,user,int(params.get("job","0")))
                         with blob:
+                            job=db.execute("SELECT params,rows FROM export_jobs WHERE job=?",(int(params["job"]),)).fetchone()
+                            filters=json.loads(job["params"])
+                            scope=analytics.scope_for(db,filters) if job["rows"] and filters.get("kind","products")=="products" else None
                             self.send_response(200)
                             self.send_header("Content-Type","text/csv; charset=utf-8")
                             self.send_header("Content-Length",str(size))
@@ -357,11 +361,9 @@ class Handler(BaseHTTPRequestHandler):
                             self.send_header("Cache-Control","private, no-store")
                             self.end_headers()
                             while block:=blob.read(65536): self.wfile.write(block)
-                        job=db.execute("SELECT params,rows FROM export_jobs WHERE job=?",(int(params["job"]),)).fetchone()
-                        filters=json.loads(job["params"])
-                        if job["rows"] and filters.get("kind","products")=="products":
+                        if scope:
                             db.commit()
-                            research_usage.record(db,ws.workspace(user),analytics.scope_for(db,filters),"export")
+                            research_usage.record(db,ws.workspace(user),scope,"export")
                         return
                     if path=="/api/contacts/export":
                         ws.admin(user)
@@ -522,10 +524,7 @@ class Handler(BaseHTTPRequestHandler):
             db.execute("INSERT OR REPLACE INTO admin_handoff VALUES(?,?,?)",(user["id"],ws.digest(token),ws.now()+600))
             return {"proof":token}
         if path=="/api/assistant/chats/remove":
-            chat=assistant_chats.owned_chat(db,user,data.get("chat"))["id"]
-            db.execute("DELETE FROM assistant_turns WHERE chat=?",(chat,))
-            db.execute("DELETE FROM assistant_chats WHERE id=?",(chat,))
-            return {"ok":True}
+            return assistant_chats.remove(db,user,data.get("chat"))
         if path=="/api/support": return support_cases.handle(db,user,data,write=True)
         if path=="/api/ranking-presets": return ws.ranking_presets(db,user,data,write=True)
         if path=="/api/saved-topics": return ws.save_topic(db,user,data)
@@ -591,7 +590,7 @@ class Handler(BaseHTTPRequestHandler):
         if path=="/api/join": return ws.join(db,user,data)
         if path in ("/api/favorites","/api/monitors"):
             result=ws.mutate_list(db,user,path.split("/")[-1],data)
-            if path=="/api/monitors": ws.sample(db)
+            if path=="/api/monitors": ws.sample_workspace(db,ws.workspace(user))
             elif not data.get("remove") and data.get("kind")=="products":
                 saved=db.execute("SELECT source,market,date,days FROM favorites WHERE owner=? AND market=? AND source=? AND kind=? AND id=?",
                                  (ws.workspace(user),data["market"],data["source"],data["kind"],data["id"])).fetchone()
@@ -633,7 +632,7 @@ class Handler(BaseHTTPRequestHandler):
             db.execute("INSERT INTO imports(owner,source,count,created,filename,latest_date) VALUES(?,?,?,?,?,?)",
                        (actor,source,len(rows),ws.now(),filename,result["date"]))
             result.update(market=str(rows[0]["market"]).strip().upper(),kind=rows[0]["kind"].strip())
-            ws.sample(db)
+            ws.sample_workspace(db,actor)
             return result
         raise LookupError("接口不存在")
 

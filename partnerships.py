@@ -30,22 +30,40 @@ def init(db):
       CREATE INDEX IF NOT EXISTS partner_statements ON partner_ledger(partner,mode,charge,occurred);
       CREATE TABLE IF NOT EXISTS partner_library(
         id INTEGER PRIMARY KEY, owner INTEGER NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL,
-        url TEXT NOT NULL, rights TEXT NOT NULL, product_id TEXT NOT NULL, updated INTEGER NOT NULL);
+        url TEXT NOT NULL, rights TEXT NOT NULL, product_id TEXT NOT NULL, updated INTEGER NOT NULL,
+        category TEXT NOT NULL DEFAULT '', creation_key TEXT);
       CREATE TABLE IF NOT EXISTS partner_files(
         id INTEGER PRIMARY KEY REFERENCES partner_library(id) ON DELETE CASCADE,
         filename TEXT NOT NULL, expires TEXT, bytes BLOB NOT NULL);
     """)
-    for col,decl in (("uploader","INTEGER"),("scan","TEXT NOT NULL DEFAULT 'pending'")):
-        if col not in {r[1] for r in db.execute("PRAGMA table_info(partner_files)")}:
-            db.execute("ALTER TABLE partner_files ADD COLUMN "+col+" "+decl)
-    if "category" not in {r[1] for r in db.execute("PRAGMA table_info(partner_library)")}:
-        db.execute("ALTER TABLE partner_library ADD COLUMN category TEXT NOT NULL DEFAULT ''")
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        file_columns = {r[1] for r in db.execute("PRAGMA table_info(partner_files)")}
+        for col,decl in (("uploader","INTEGER"),("scan","TEXT NOT NULL DEFAULT 'pending'")):
+            if col not in file_columns:
+                db.execute("ALTER TABLE partner_files ADD COLUMN "+col+" "+decl)
+        library_columns = {r[1] for r in db.execute("PRAGMA table_info(partner_library)")}
+        if "category" not in library_columns:
+            db.execute("ALTER TABLE partner_library ADD COLUMN category TEXT NOT NULL DEFAULT ''")
+        if "creation_key" not in library_columns:
+            db.execute("ALTER TABLE partner_library ADD COLUMN creation_key TEXT")
 
 
-def asset(db,user,asset_id,upload=None,filename="",expires=""):
+def require_asset(db, user, asset_id, expected=None):
+    row = db.execute("""SELECT l.owner,l.creation_key FROM partner_library l JOIN users u ON u.id=?
+                        WHERE l.id=? AND l.kind='asset' AND l.owner=?
+                        AND u.email IS NOT NULL AND COALESCE(u.owner,u.id)=l.owner""",
+                     (user["id"], asset_id, ws.workspace(user))).fetchone()
+    if row is None or (expected is not None and tuple(row) != expected):
+        raise LookupError("未找到授权素材")
+    return tuple(row)
+
+
+def asset(db,user,asset_id,upload=None,filename="",expires="",*,expected=None):
     ws.signed_in(user)
-    row=db.execute("SELECT kind FROM partner_library WHERE id=? AND owner=?", (asset_id,ws.workspace(user))).fetchone()
-    if not row or row["kind"]!="asset": raise LookupError("未找到授权素材")
+    if upload is None and not db.in_transaction:
+        db.execute("BEGIN")
+    expected = require_asset(db, user, asset_id, expected)
     if upload is not None:
         if not upload: raise ValueError("附件不能为空")
         if expires:
@@ -54,6 +72,8 @@ def asset(db,user,asset_id,upload=None,filename="",expires=""):
         filename=ws.ident(filename,160)
         scan=asset_checks.inspect(upload,filename)
         if not db.in_transaction: db.execute("BEGIN IMMEDIATE")
+        # Scanning can outlast team membership or the library entry it was started for.
+        require_asset(db, user, asset_id, expected)
         used=db.execute("""SELECT COALESCE(SUM(length(f.bytes)),0) FROM partner_files f JOIN partner_library l USING(id)
                            WHERE l.owner=? AND f.id!=?""",(ws.workspace(user),asset_id)).fetchone()[0]
         if used+len(upload)>int(os.getenv("TIKFLOWSO_ASSET_MIB","256"))*1024*1024:
@@ -128,8 +148,8 @@ def _library(db, owner, method, values):
     if isinstance(category,str): category=category.strip()
     fields = (values["kind"], name, url, rights, product_id, int(time.time()))
     if item is None:
-        key = db.execute("INSERT INTO partner_library(kind,name,url,rights,product_id,updated,owner,category) VALUES(?,?,?,?,?,?,?,?)",
-                         (*fields, owner,category or "")).lastrowid
+        key = db.execute("""INSERT INTO partner_library(kind,name,url,rights,product_id,updated,owner,category,creation_key)
+                            VALUES(?,?,?,?,?,?,?,?,?)""", (*fields,owner,category or "",secrets.token_hex(16))).lastrowid
     else:
         cur = db.execute("UPDATE partner_library SET kind=?,name=?,url=?,rights=?,product_id=?,updated=?,category=COALESCE(?,category) WHERE id=? AND owner=?",
                          (*fields,category, item, owner))

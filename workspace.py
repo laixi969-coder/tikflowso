@@ -6,6 +6,7 @@ import re
 import secrets
 import sqlite3
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 import analytics
@@ -25,6 +26,18 @@ class RequestError(Exception):
         self.status = status
         self.retry_after = retry_after
         super().__init__(message)
+
+
+@contextmanager
+def read_snapshot(db):
+    started = not db.in_transaction
+    if started:
+        db.execute("BEGIN")
+    try:
+        yield
+    finally:
+        if started:
+            db.rollback()
 
 
 def init(db):
@@ -159,16 +172,24 @@ def authenticate(db, action, data, user):
         salt = secrets.token_hex(16)
         name = ident(data.get("name") or email.split("@")[0], 60)
         try:
-            db.execute("UPDATE users SET email=?,name=?,password=? WHERE id=?",
-                       (email, name, salt+"."+derive(password, salt), user["id"]))
+            updated = db.execute("UPDATE users SET email=?,name=?,password=? WHERE id=? AND email IS NULL",
+                                 (email, name, salt+"."+derive(password, salt), user["id"]))
         except sqlite3.IntegrityError as exc:
             raise RequestError(409, "邮箱已被注册") from exc
+        if not updated.rowcount:
+            raise RequestError(409, "访客账户已变更，请重新登录")
         return user["id"]
     found = db.execute("SELECT * FROM users WHERE email=?", (email,)).fetchone()
-    salt, stored = found["password"].split(".") if found else ("00"*16, "")
-    if not hmac.compare_digest(derive(password, salt), stored):
-        raise RequestError(401, "邮箱或密码有误")
-    return found["id"]
+    salt, stored = found["password"].split(".") if found and found["password"] else ("00"*16, "")
+    if hmac.compare_digest(derive(password, salt), stored):
+        # A reset during password verification must also invalidate this pending login.
+        if not db.in_transaction:
+            db.execute("BEGIN IMMEDIATE")
+        current = db.execute("SELECT id FROM users WHERE id=? AND email=? AND password=?",
+                             (found["id"], email, found["password"])).fetchone()
+        if current:
+            return current[0]
+    raise RequestError(401, "邮箱或密码有误")
 
 
 def signed_in(user):
@@ -243,8 +264,9 @@ def invite(db,user,data):
 
 
 def join(db,user,data):
-    signed_in(user)
     if not db.in_transaction: db.execute("BEGIN IMMEDIATE")
+    user = get_user(db, user["id"])
+    signed_in(user)
     row = db.execute("SELECT * FROM invites WHERE digest=? AND expires>?",(digest(ident(data.get("invite"))),now())).fetchone()
     if not row or row["email"] != user["email"]:
         raise ValueError("邀请码无效、已过期或邮箱不匹配")
@@ -411,10 +433,15 @@ def mutate_list(db,user,kind,data):
 
 def sample(db):
     for owner, in db.execute("SELECT DISTINCT owner FROM monitors WHERE status='active'").fetchall():
-        monitor_capacity.reconcile(db,owner)
-    for m in db.execute("SELECT * FROM monitors WHERE status='active'").fetchall():
-        if not analytics.source_policy.visible(db,m["owner"],m["source"]): continue
-        cols = {"sales":"sales","views":"views","gmv":"gmv_units / 100.0"}
+        sample_workspace(db, owner)
+
+
+def sample_workspace(db, owner):
+    monitor_capacity.reconcile(db,owner)
+    monitors = db.execute(f"""SELECT * FROM monitors WHERE owner=? AND status='active'
+                              AND source IN ({analytics.source_policy.VISIBLE})""", (owner, owner))
+    cols = {"sales":"sales","views":"views","gmv":"gmv_units / 100.0"}
+    for m in monitors:
         series = db.execute(f"SELECT date,{cols[m['metric']]} FROM analytics_daily WHERE market=? AND source=? AND kind=? AND id=? ORDER BY date DESC LIMIT 30",
                             (m["market"],m["source"],m["kind"],m["id"]))
         latest = db.execute("SELECT MAX(day) FROM readings WHERE mid=?", (m["mid"],)).fetchone()[0]

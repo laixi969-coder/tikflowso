@@ -4,5 +4,9 @@
   "private": true,
   "engines": {"node": ">=22.22"},
   "scripts": {"test": "node --test grade.test.cjs && python3 run.py"},
-  "devDependencies": {"promptfoo": "0.126.0"}
+  "devDependencies": {"promptfoo": "0.126.0"},
+  "overrides": {
+    "cross-spawn": "^7.1.0",
+    "engine.io-client": {"ws": "^8.23.0"}
+  }
 }
