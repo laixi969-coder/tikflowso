@@ -23,7 +23,7 @@ jobs:
       - run: npm ci --prefix qa/assistant-eval --no-audit --no-fund
       - run: npm test --prefix qa/assistant-eval
       - run: python3 qa/assistant-eval/test_budget.py
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: assistant-eval-synthetic
