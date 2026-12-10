@@ -48,14 +48,37 @@ def successful(db,email,peer):
     db.execute("DELETE FROM login_attempts WHERE bucket=?",(digest("account:"+email.strip().casefold()),))
 
 
+def revoke_sessions(db, uid, *, include_keys=False):
+    db.execute("DELETE FROM sessions WHERE uid=?", (uid,))
+    db.execute("DELETE FROM admin_handoff WHERE uid=?", (uid,))
+    if include_keys:
+        db.execute("DELETE FROM access_keys WHERE uid=?", (uid,))
+
+
+def require_operations_login(db, uid, session_token):
+    import workspace as ws
+    user = ws.session(db, session_token, audience="operations")
+    if user is None or user["id"] != uid:
+        raise ws.RequestError(401, "请重新登录运营后台")
+    ws.signed_in(user)
+
+
+def issue_handoff(db, uid, session_token):
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+    require_operations_login(db, uid, session_token)
+    token = secrets.token_urlsafe(32)
+    db.execute("INSERT OR REPLACE INTO admin_handoff VALUES(?,?,?)", (uid, digest(token), int(time.time())+600))
+    return token
+
+
 def provision(db, uid):
     secret=base64.b32encode(secrets.token_bytes(20)).decode().rstrip("=")
     recovery=[secrets.token_hex(8) for _ in range(8)]
     db.execute("INSERT OR REPLACE INTO admin_factors(uid,secret) VALUES(?,?)",(uid,secret))
     db.execute("DELETE FROM factor_recovery WHERE uid=?",(uid,))
     db.executemany("INSERT INTO factor_recovery VALUES(?,?)",[(uid,digest(c)) for c in recovery])
-    db.execute("DELETE FROM sessions WHERE uid=?",(uid,))
-    db.execute("DELETE FROM access_keys WHERE uid=?",(uid,))
+    revoke_sessions(db, uid, include_keys=True)
     return {"secret":secret,"recovery_codes":recovery}
 
 
@@ -97,8 +120,7 @@ def reset_password(db,token,password):
     if not row: raise ValueError("找回凭证无效或已过期")
     salt=secrets.token_hex(16)
     db.execute("UPDATE users SET password=? WHERE id=?",(salt+"."+ws.derive(password,salt),row[0]))
-    db.execute("DELETE FROM sessions WHERE uid=?",(row[0],))
-    db.execute("DELETE FROM access_keys WHERE uid=?",(row[0],))
+    revoke_sessions(db, row[0], include_keys=True)
 
 
 def private_file(path, data):

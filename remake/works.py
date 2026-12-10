@@ -210,6 +210,9 @@ def create_actor(user, project, data):
     ident = uid()
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
+        member = ws.get_user(c, user)
+        if member is None or not member['email'] or ws.workspace(member) != project:
+            raise ws.RequestError(403, '账户或工作区已变更，请刷新后重试')
         if c.execute('SELECT count(*) FROM remake_actors WHERE project_id=?', (project,)).fetchone()[0] >= 100:
             raise ValueError('项目人物数量已达 100，请先删除不用的形象')
         capacity(c, project, len(photo)+len(voice or b''))
@@ -251,6 +254,7 @@ def enqueue(conn, user, ident, kind, args):
     project = ws.workspace(user)
     if not conn.in_transaction:
         conn.execute('BEGIN IMMEDIATE')
+    ws.check_actor(conn, user)
     row = editable(conn,project,ident,args.get('revision'))
     if row['stage'] != STAGES[kind] and not (kind == 'board' and row['stage'] == 'board'):
         raise ValueError('请从作品当前步骤继续')
@@ -295,10 +299,10 @@ def enqueue(conn, user, ident, kind, args):
         if sound == 'actor' and not data.get('has_voice'):
             raise ValueError('此人物缺少声音样本')
         payload.update(sound=sound,motion=motion)
-    ws.consume(conn,user,'generation')
+    period = ws.consume(conn,user,'generation')
     job = uid()
     conn.execute("INSERT INTO remake_jobs(id,work,user_id,kind,state,payload,updated_at,period) VALUES(?,?,?,?,'QUEUED',?,?,?)",
-                 (job,ident,user['id'],kind,dumps(payload),now(),ws.quota_period('generation')))
+                 (job,ident,user['id'],kind,dumps(payload),now(),period))
     conn.execute('UPDATE video_remakes SET task_id=?,updated_at=? WHERE id=?',(job,now(),ident))
     return {'id':ident,'job':job}
 
@@ -338,9 +342,19 @@ def delete(project, ident, revision):
         c.execute('DELETE FROM video_remakes WHERE id=?', (ident,))
 
 
+def require_active_task(conn, task):
+    active = conn.execute("""SELECT 1 FROM remake_jobs j JOIN users u ON u.id=j.user_id
+        WHERE j.id=? AND j.state='PROCESSING' AND COALESCE(u.owner,u.id)=?""",
+        (task['id'], task['project_id'])).fetchone()
+    if not active:
+        raise ValueError('复刻任务已结束或提交者已离开此工作区')
+
+
 def progress(task, message, done=0, total=0):
     with db() as c:
-        c.execute("UPDATE remake_jobs SET result=?,updated_at=? WHERE id=? AND state='PROCESSING'",
+        c.execute('BEGIN IMMEDIATE')
+        require_active_task(c, task)
+        c.execute("UPDATE remake_jobs SET result=?,updated_at=? WHERE id=?",
                   (dumps({'remake_id': task['work'], 'message': message, 'done': done, 'total': total}), now(), task['id']))
 
 
@@ -463,8 +477,7 @@ def board(task, data, folder, actor, demo, payload):
             used.update(shot_models)
             with db() as c:
                 c.execute('BEGIN IMMEDIATE')
-                if not c.execute("SELECT 1 FROM remake_jobs WHERE id=? AND state='PROCESSING'", (task['id'],)).fetchone():
-                    raise ValueError('作品任务已结束')
+                require_active_task(c, task)
                 for slot, item in prepared.items():
                     save_blob(c, task['work'], prefix+slot, item)
                 save_blob(c, task['work'], prefix+'model', dumps(shot_models).encode())
@@ -478,8 +491,7 @@ def board(task, data, folder, actor, demo, payload):
 def checkpoint(task, index, signature, handle=None, clip=None):
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
-        if not c.execute("SELECT 1 FROM remake_jobs WHERE id=? AND state='PROCESSING'", (task['id'],)).fetchone():
-            raise ValueError('作品任务已结束')
+        require_active_task(c, task)
         c.execute('INSERT OR REPLACE INTO remake_segments VALUES (?,?,?,?,?)',
                   (task['work'], index, signature, dumps(handle) if handle else None, clip))
         capacity(c, task['project_id'])
@@ -560,9 +572,7 @@ def run(task, payload):
             title, model, files = render_movie(task, data, folder, actor, payload['sound'], demo, payload.get('motion', False))
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
-        active = c.execute("SELECT 1 FROM remake_jobs WHERE id=? AND state='PROCESSING'", (task['id'],)).fetchone()
-        if not active:
-            return
+        require_active_task(c, task)
         updated = c.execute('UPDATE video_remakes SET title=?,stage=?,data=?,revision=revision+1,updated_at=? '
                             'WHERE id=? AND task_id=? AND revision=?', (title, NEXT[kind], dumps(data), now(),
                                                                         ident, task['id'], payload['revision']))

@@ -44,6 +44,24 @@ def has(db, table):
     return db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",(table,)).fetchone() is not None
 
 
+def erase_remake_jobs(db, uid):
+    # Removing the job also removes the worker's chance to refund its workspace.
+    refunds = db.execute("""SELECT COUNT(*), w.project_id, j.period FROM remake_jobs j
+        JOIN video_remakes w ON w.id=j.work WHERE j.user_id=? AND w.project_id!=?
+        AND j.state IN ('QUEUED','PROCESSING') GROUP BY w.project_id,j.period""", (uid, uid))
+    db.executemany("""UPDATE usage SET amount=max(0,amount-?)
+        WHERE uid=? AND period=? AND feature='generation'""", refunds)
+    if has(db, "cost_attempts"):
+        db.execute("""UPDATE cost_attempts SET state='failed',finished_month=strftime('%Y-%m','now')
+            WHERE state='running' AND (output,stage) IN (
+                SELECT j.work,j.kind FROM remake_jobs j JOIN video_remakes w ON w.id=j.work
+                WHERE (j.user_id=? OR w.project_id=?) AND j.state='PROCESSING')""", (uid, uid))
+    db.execute("""UPDATE video_remakes SET task_id=NULL WHERE project_id!=?
+        AND task_id IN (SELECT id FROM remake_jobs WHERE user_id=?)""", (uid, uid))
+    db.execute("""DELETE FROM remake_jobs WHERE user_id=?
+        OR work IN (SELECT id FROM video_remakes WHERE project_id=?)""", (uid, uid))
+
+
 def erase(db, uid, email):
     # Keep a pseudonymous numeric subject for immutable charges and commission statements.
     def remove(table, condition, values):
@@ -77,9 +95,10 @@ def erase(db, uid, email):
             from remake.platforms import credentials
             credentials(remove=refs,path=sidecar)
     if has(db,"video_remakes"):
+        if has(db,"remake_jobs"):
+            erase_remake_jobs(db, uid)
         for table in ("remake_media","remake_segments"):
             remove(table,"remake_id IN (SELECT id FROM video_remakes WHERE project_id=?)",one)
-        remove("remake_jobs","user_id=? OR work IN (SELECT id FROM video_remakes WHERE project_id=?)",(uid,uid))
         remove("video_remakes","project_id=?",one)
         remove("remake_actors","project_id=?",one)
     remove("export_jobs","owner=? OR uid=?",(uid,uid))

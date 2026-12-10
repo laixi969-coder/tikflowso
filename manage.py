@@ -221,12 +221,12 @@ def main():
     if args.action in ("grant-admin","recover-admin","issue-reset","revoke-sessions"):
         import account_security
         with closing(sqlite3.connect(args.db.resolve().as_uri()+"?mode=rw",uri=True)) as db,db:
+            db.execute("BEGIN IMMEDIATE")
             user=db.execute("SELECT id FROM users WHERE email=? AND password IS NOT NULL",(args.email.strip().lower(),)).fetchone()
             if not user:p.error("请先注册该账户")
             uid=user[0]
             if args.action=="revoke-sessions":
-                db.execute("DELETE FROM sessions WHERE uid=?",user)
-                db.execute("DELETE FROM access_keys WHERE uid=?",user)
+                account_security.revoke_sessions(db, uid, include_keys=True)
             elif args.action=="issue-reset":
                 account_security.private_file(args.out,{"token":account_security.reset_token(db,uid),"valid_minutes":15})
             else:

@@ -121,6 +121,9 @@ def manage(conn, owner, data):
                     raise ValueError('模型推理接口未返回有效响应')
             return {'ok': True, 'count':len(models), 'inference':'text' in routes, 'kind':kind}
     conn.execute('BEGIN IMMEDIATE')
+    # Discovery runs outside the write transaction and can outlast an account erasure.
+    if owner and not conn.execute('SELECT 1 FROM users WHERE id=? AND email IS NOT NULL', (owner,)).fetchone():
+        raise ws.RequestError(403, '此账户已不可用，请重新登录')
     if saved and get_row(conn, owner, ident)['revision'] != saved['revision']:
         raise ws.RequestError(409, '平台已更新，请刷新后重试')
     if action == 'delete':

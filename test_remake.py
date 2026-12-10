@@ -17,6 +17,8 @@ import zipfile
 import control_settings
 import admin_dashboard
 import model_spend
+import platform_admin
+import privacy
 import workspace as ws
 from remake import catalog, media, platforms, share, store, works
 
@@ -102,6 +104,104 @@ class RemakeTests(unittest.TestCase):
 
     def save(self):
         return platforms.manage(self.conn,0,{'base':self.server.base,'key':'fixture-key'})
+
+    def team_member(self):
+        with self.conn:
+            self.conn.execute("UPDATE users SET plan='team' WHERE id=2")
+            owner = ws.get_user(self.conn, 2)
+            invite = ws.invite(self.conn, owner, {'email':self.user['email']})
+            ws.join(self.conn, self.user, invite)
+        return ws.get_user(self.conn, self.user['id'])
+
+    def erase_account(self):
+        with closing(self.connect()) as writer, writer:
+            privacy.request(writer, self.user['email'], self.path.parent/'erasures.sqlite3')
+
+    def test_erasure_during_catalog_sync_keeps_personal_keys_erased(self):
+        with self.conn:
+            platform_admin.init(self.conn, self.path)
+        base = 'https://models.example.invalid/v1'
+        discovered = (base, [{'id':'fixture','roles':['text'],'created':0}], {'text':'fixture'})
+        with patch.object(platforms, 'discover', return_value=discovered):
+            platforms.manage(self.conn, 1, {'base':base, 'key':'first-key'})
+            platforms.manage(self.conn, 2, {'base':base, 'key':'peer-key'})
+
+        def finish_discovery(url, *_):
+            self.erase_account()
+            return url, discovered[1], discovered[2]
+
+        with patch.object(platforms, 'discover', side_effect=finish_discovery), self.assertRaises(ws.RequestError), self.conn:
+            platforms.manage(self.conn, 1, {'base':'https://another.example.invalid', 'key':'new-key'})
+        self.assertEqual(platforms.listing(self.conn, 1)['items'], [])
+        self.assertEqual(list(control_settings.read()['service_keys'].values()), ['peer-key'])
+        self.assertEqual(platforms.for_user(self.conn, 2)['text']['base'], base)
+
+    def test_member_leaving_during_analysis_prevents_publication(self):
+        member = self.team_member()
+        with self.conn:
+            self.conn.execute("INSERT INTO usage VALUES(2,'2026-12','generation',3)")
+        with patch.object(ws, 'quota_period', side_effect=['2026-11', '2026-12']), self.conn:
+            ident = works.create(self.conn, member, {'sample':True})['id']
+
+        def leave_during_analysis(*_):
+            with closing(self.connect()) as writer, writer:
+                writer.execute("UPDATE users SET owner=NULL WHERE id=?", (member['id'],))
+            return 'Finished', 'fixture', {'frame-0':b'new frame'}
+
+        with patch.object(works, 'analyze', side_effect=leave_during_analysis):
+            self.assertTrue(works.run_one(self.connect))
+        work = works.detail(2, ident)
+        self.assertEqual((work['stage'], work['revision'], work['task']['state']), ('source', 0, 'FAILED'))
+        self.assertIsNone(self.conn.execute('SELECT 1 FROM remake_media WHERE remake_id=?', (ident,)).fetchone())
+        usage = dict(self.conn.execute("SELECT period,amount FROM usage WHERE uid=2 AND feature='generation'"))
+        self.assertEqual(usage, {'2026-11':0, '2026-12':3})
+        with self.assertRaises(ws.RequestError), self.conn:
+            works.enqueue(self.conn, member, ident, 'analyze', {'revision':0})
+
+    def test_actor_photo_is_saved_only_with_current_membership(self):
+        member = self.team_member()
+
+        def normalize_photo(*_):
+            with closing(self.connect()) as writer, writer:
+                writer.execute("UPDATE users SET owner=NULL WHERE id=?", (member['id'],))
+            return b'normalized photo'
+
+        data = {'name':'Fixture', 'photo':'data:image/jpeg;base64,'+self.server.photo}
+        with patch.object(works.media, 'photo', side_effect=normalize_photo), self.assertRaises(ws.RequestError):
+            works.create_actor(member['id'], 2, data)
+        self.assertEqual(works.list_works(2)['actors'], [])
+
+    def test_erasure_releases_team_quota_and_allows_the_owner_to_resume(self):
+        with self.conn:
+            platform_admin.init(self.conn, self.path)
+        member = self.team_member()
+        owner = ws.get_user(self.conn, 2)
+        upload = (works.RESOURCES/'sample.mp4').read_bytes()
+        with patch.object(works, 'readiness', return_value={'vision':'fixture'}):
+            def create(actor):
+                with self.conn:
+                    return works.create(self.conn, actor, {'mode':'live'}, upload=upload)['id']
+            processing, queued, other = create(member), create(member), create(owner)
+
+            def erase_during_analysis(*_):
+                self.erase_account()
+                return 'Finished', 'fixture', {'frame-0':b'frame'}
+
+            with patch.object(works, 'analyze', side_effect=erase_during_analysis):
+                self.assertTrue(works.run_one(self.connect))
+            self.assertEqual(dict(self.conn.execute("SELECT uid,amount FROM usage WHERE feature='generation'")), {2:1})
+            self.assertEqual(works.detail(2, other)['task']['state'], 'QUEUED')
+            for ident in (processing, queued):
+                work = works.detail(2, ident)
+                self.assertEqual((work['stage'], work['task']), ('source', None))
+            self.assertEqual(self.conn.execute('SELECT state FROM cost_attempts WHERE output=?', (processing,)).fetchone()[0], 'failed')
+            with self.conn:
+                works.enqueue(self.conn, owner, processing, 'analyze', {'revision':0})
+        with patch.object(works, 'analyze', return_value=('Team work', 'fixture', {})):
+            self.assertTrue(works.run_one(self.connect))
+            self.assertTrue(works.run_one(self.connect))
+            self.assertFalse(works.run_one(self.connect))
+        self.assertEqual([works.detail(2, ident)['stage'] for ident in (processing, other)], ['analyzed', 'analyzed'])
 
     def test_sync_authentication_failure_and_scope(self):
         added=self.save()

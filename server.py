@@ -11,7 +11,6 @@ import mimetypes
 import os
 import re
 import sqlite3
-import secrets
 import threading
 import zipfile
 from contextlib import closing, ExitStack
@@ -312,11 +311,11 @@ class Handler(BaseHTTPRequestHandler):
                     if action=="access" and self.command=="GET":return self.reply(200,platform_admin.access(db,user))
                     data=body_json(raw) if self.command=="POST" else {}
                     if action=="claim" and self.command=="POST":
-                        result=platform_admin.claim(db,user,DATABASE,data.get("code"))
+                        result=platform_admin.claim(db,user,DATABASE,data.get("code"),session_token=self.token)
                         self.fresh=ws.issue_session(db,user["id"],audience=self.audience)
                         db.commit()
                         return self.reply(200,result)
-                    platform_admin.require(db,user)
+                    platform_admin.require_session(db,user,self.token)
                     if action=="dashboard" and self.command=="GET":
                         return self.reply(200,admin_dashboard.report(db,params.get("month"),params.get("rank_by","metered")))
                     if action=="customers" and self.command=="GET":
@@ -562,8 +561,7 @@ class Handler(BaseHTTPRequestHandler):
         raise LookupError("接口不存在")
 
     def generate_with_quota(self,db,user,operation,*,research_key=None):
-        period=ws.quota_period("generation")
-        ws.consume(db,user,"generation")
+        period=ws.consume(db,user,"generation")
         attempt = None
         if research_key is not None:
             db.execute("INSERT OR IGNORE INTO cost_outputs(id,kind,owner) VALUES(?,'research',?)", (research_key,ws.workspace(user)))
@@ -595,10 +593,7 @@ class Handler(BaseHTTPRequestHandler):
             # Unchanged source fields can carry exact Decimal prices through the conversion.
             return json.dumps(converted, ensure_ascii=False, allow_nan=False, default=str).encode()
         if path=="/api/admin-handoff":
-            ws.signed_in(user)
-            token=secrets.token_urlsafe(32)
-            db.execute("INSERT OR REPLACE INTO admin_handoff VALUES(?,?,?)",(user["id"],ws.digest(token),ws.now()+600))
-            return {"proof":token}
+            return {"proof":account_security.issue_handoff(db, user["id"], self.token)}
         if path=="/api/assistant/chats/remove":
             return assistant_chats.remove(db,user,data.get("chat"))
         if path=="/api/support": return support_cases.handle(db,user,data,write=True)
@@ -636,7 +631,7 @@ class Handler(BaseHTTPRequestHandler):
             return {"ok":True}
         if path=="/api/sessions/revoke":
             ws.signed_in(user)
-            db.execute("DELETE FROM sessions WHERE uid=?",(user["id"],))
+            account_security.revoke_sessions(db, user["id"])
             return {"ok":True}
         if path in ("/api/login","/api/register","/api/logout"):
             assured=False

@@ -6,6 +6,7 @@ import studio
 import source_policy
 import privacy
 import workspace as ws
+from workspace import check_actor
 
 
 def init(db):
@@ -24,12 +25,6 @@ def init(db):
         if "creation_key" not in {r[1] for r in db.execute("PRAGMA table_info(assistant_chats)")}:
             db.execute("ALTER TABLE assistant_chats ADD COLUMN creation_key TEXT")
             privacy.redact_stored_chat_keys(db)
-
-
-def check_actor(db, user):
-    current = ws.get_user(db, user["id"])
-    if current is None or ws.workspace(current) != ws.workspace(user) or current["email"] != user["email"]:
-        raise ws.RequestError(403, "账户或工作区已变更，请刷新后重试")
 
 
 def history(db,user,chat=None):

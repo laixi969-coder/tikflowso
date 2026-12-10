@@ -78,13 +78,38 @@ class ReleaseControls(unittest.TestCase):
         account_security.verify_factor(self.db,1,credentials["recovery_codes"][0])
         with self.assertRaises(ws.RequestError): account_security.verify_factor(self.db,1,credentials["recovery_codes"][0])
         issued=ws.issue_session(self.db,1,assured=True)
+        operations_token=ws.issue_session(self.db,1,audience="operations",assured=True)
+        account_security.issue_handoff(self.db,1,operations_token)
         reset=account_security.reset_token(self.db,1)
         account_security.reset_password(self.db,reset,"new-password-example")
         self.assertIsNone(ws.session(self.db,issued))
+        self.assertIsNone(self.db.execute("SELECT 1 FROM admin_handoff WHERE uid=1").fetchone())
+        with self.assertRaises(ws.RequestError):
+            account_security.issue_handoff(self.db,1,operations_token)
         with self.assertRaises(ValueError): account_security.reset_password(self.db,reset,"different-example")
         for _ in range(8): account_security.limit_attempt(self.db,"synthetic","local-test")
         with self.assertRaises(ws.RequestError): account_security.limit_attempt(self.db,"synthetic","local-test")
         account_security.limit_attempt(self.db,"different","local-test")
+
+    def test_handoff_follows_account_and_session_audience(self):
+        with self.db:
+            product = ws.issue_session(self.db, 1)
+            ops = ws.issue_session(self.db, 1, audience="operations")
+            peer = ws.issue_session(self.db, 2, audience="operations")
+            account_security.issue_handoff(self.db, 1, ops)
+            peer_proof = account_security.issue_handoff(self.db, 2, peer)
+            key = ws.keys(self.db, self.a, {})["key"]
+        for token in (product, peer):
+            with self.assertRaises(ws.RequestError), self.db:
+                account_security.issue_handoff(self.db, 1, token)
+        with self.db:
+            account_security.revoke_sessions(self.db, 1)
+        self.assertIsNone(ws.session(self.db, product))
+        with self.assertRaises(ws.RequestError), self.db:
+            account_security.issue_handoff(self.db, 1, ops)
+        self.assertEqual([tuple(r) for r in self.db.execute("SELECT uid,digest FROM admin_handoff")],
+                         [(2, ws.digest(peer_proof))])
+        self.assertIsNotNone(self.db.execute("SELECT 1 FROM access_keys WHERE digest=?", (ws.digest(key),)).fetchone())
 
     def test_guest_registration_can_be_committed_only_once(self):
         guest = ws.guest(self.db)

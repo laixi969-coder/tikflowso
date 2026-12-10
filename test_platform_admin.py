@@ -10,6 +10,7 @@ import unittest
 from datetime import date
 from unittest.mock import patch
 
+import account_security
 import control_settings
 import admin_dashboard
 import customer_operations
@@ -196,15 +197,44 @@ class PlatformAdministrationTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(token.stat().st_mode),0o600)
         with self.assertRaises(workspace.RequestError):admin.require(self.db,self.user)
         code=token.read_text()
-        admin.claim(self.db,self.user,self.path,code)
+        with self.db:
+            session = workspace.issue_session(self.db, 1, audience="operations")
+        admin.claim(self.db,self.user,self.path,code,session_token=session)
         admin.require(self.db,self.user)
         self.assertFalse(token.exists())
-        with self.assertRaises(workspace.RequestError):admin.claim(self.db,self.user,self.path,code)
+        with self.db:
+            verified = workspace.issue_session(self.db, 1, audience="operations", assured=True)
+        with self.assertRaises(workspace.RequestError), self.db:
+            admin.claim(self.db,self.user,self.path,code,session_token=verified)
         with self.db:
             self.db.execute("INSERT INTO cloud_jobs(kind,provider,model,revision,actor,created,status,worker_pid) VALUES('probe','atlas','test',0,1,0,'running',?)",(os.getpid(),))
             admin.init(self.db,self.path)
         self.assertEqual(admin.jobs(self.db)[0]["status"],"interrupted")
         self.assertFalse(token.exists())
+
+    def test_admin_commands_require_current_verified_operations_session(self):
+        with self.db:
+            enrollment = workspace.issue_session(self.db, 1, audience="operations")
+            product = workspace.issue_session(self.db, 1)
+            no_role = workspace.issue_session(self.db, 1, audience="operations", assured=True)
+        with self.assertRaises(workspace.RequestError):
+            admin.require_session(self.db, self.user, no_role)
+        code = admin.setup_path(self.path).read_text()
+        with self.assertRaises(workspace.RequestError), self.db:
+            admin.claim(self.db, self.user, self.path, code, session_token=product)
+        admin.claim(self.db, self.user, self.path, code, session_token=enrollment)
+        with self.db:
+            unverified = workspace.issue_session(self.db, 1, audience="operations")
+            product = workspace.issue_session(self.db, 1, assured=True)
+            verified = workspace.issue_session(self.db, 1, audience="operations", assured=True)
+        for token in (enrollment, unverified, product):
+            with self.assertRaises(workspace.RequestError):
+                admin.require_session(self.db, self.user, token)
+        admin.require_session(self.db, self.user, verified)
+        with self.db:
+            account_security.revoke_sessions(self.db, 1)
+        with self.assertRaises(workspace.RequestError):
+            admin.require_session(self.db, self.user, verified)
 
     def test_directory_rejects_text_only_and_accepts_private_deployment(self):
         directory=admin.directory(self.path)

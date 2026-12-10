@@ -130,6 +130,12 @@ def get_user(db, uid):
     return db.execute("SELECT * FROM users WHERE id=?", (uid,)).fetchone()
 
 
+def check_actor(db, user):
+    current = get_user(db, user["id"])
+    if current is None or workspace(current) != workspace(user) or current["email"] != user["email"]:
+        raise RequestError(403, "账户或工作区已变更，请刷新后重试")
+
+
 def effective_plan(db, user):
     return get_user(db, workspace(user))["plan"]
 
@@ -228,9 +234,10 @@ def consume(db, user, feature, amount=1):
     if amount < 1: return
     if amount > limit:
         raise RequestError(429,"本次请求超过套餐额度，请缩小筛选范围")
+    charged_period = quota_period(feature)
     cur = db.execute("""INSERT INTO usage VALUES(?,?,?,?) ON CONFLICT(uid,period,feature)
       DO UPDATE SET amount=amount+excluded.amount WHERE amount+excluded.amount <= ?""",
-      (owner, quota_period(feature), feature, amount, limit))
+      (owner, charged_period, feature, amount, limit))
     if cur.rowcount == 0:
         msg = "当日额度已用完，将于次日 UTC 0 时重置" if feature in ("export_rows","detail_views") else "本月额度已用完，将于下月 UTC 1 日重置"
         today=datetime.now(timezone.utc)
@@ -238,6 +245,7 @@ def consume(db, user, feature, amount=1):
         if feature not in ("export_rows","detail_views"):
             reset=(today.replace(day=28)+timedelta(days=4)).replace(day=1,hour=0,minute=0,second=0,microsecond=0)
         raise RequestError(429,msg,max(1,int(reset.timestamp())-int(today.timestamp())))
+    return charged_period
 
 
 def consume_api(db,user):

@@ -10,6 +10,7 @@ import threading
 import time
 from contextlib import closing
 
+import account_security
 import connections
 import control_settings
 import prompts
@@ -57,15 +58,15 @@ def access(db,user):
     return {"admin":bool(member and user["email"]),"initial_setup":not db.execute("SELECT 1 FROM platform_admins LIMIT 1").fetchone()}
 
 
-def claim(db,user,path,code):
+def claim(db,user,path,code,*,session_token):
     ws.signed_in(user)
     if not db.in_transaction: db.execute("BEGIN IMMEDIATE")
+    account_security.require_operations_login(db, user["id"], session_token)
     token=setup_path(path)
     if (not access(db,user)["initial_setup"] or not token.is_file()
         or not isinstance(code,str) or not hmac.compare_digest(token.read_bytes().strip(),code.strip().encode())):
         raise ws.RequestError(403,"初始化码无效或管理员已绑定")
-    from account_security import provision
-    credentials=provision(db,user["id"])
+    credentials=account_security.provision(db,user["id"])
     db.execute("INSERT INTO platform_admins VALUES(?)",(user["id"],))
     db.commit()
     token.unlink(missing_ok=True)
@@ -75,6 +76,16 @@ def claim(db,user,path,code):
 def require(db,user):
     ws.signed_in(user)
     if not access(db,user)["admin"]: raise ws.RequestError(403,"此操作需要平台管理员权限")
+
+
+def require_session(db, user, token):
+    ws.signed_in(user)
+    # Promotion and factor recovery revoke old sessions. Read role and assurance together.
+    valid = db.execute("""SELECT 1 FROM sessions s JOIN platform_admins a ON a.uid=s.uid
+        WHERE s.digest=? AND s.uid=? AND s.audience='operations' AND s.assured=1 AND s.expires>?""",
+        (ws.digest(token), user["id"], ws.now())).fetchone()
+    if not valid:
+        raise ws.RequestError(403, "此操作需要已验证的管理员会话")
 
 
 def directory(path):
