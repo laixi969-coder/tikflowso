@@ -92,9 +92,7 @@ WITH entries AS (
             WHEN entries+calls=0 THEN 'idle' ELSE 'even' END AS outcome FROM balances
 )
 """
-AMOUNTS = ('receipts','refunds','net','model','direct','gross','pending','fx','unpriced_receipts','unpriced_refunds')
 PLAN = ('free','pro','team','unknown')
-OUTCOMES = ('profit','loss','even','idle','unpriced')
 
 
 def period(month, today=None):
@@ -116,40 +114,23 @@ def customer(db, args, owner):
     return amounts(row)
 
 
-def report(db, params, today=None):
+def monthly_facts(db, args):
+    fields = "id,name,plan,receipts,refunds,net,model,direct,gross,margin,pending,fx,unpriced_receipts,unpriced_refunds,verified,outcome"
+    for row in db.execute(FACTS+"SELECT "+fields+" FROM customers",args):
+        yield amounts(row)
+
+
+def detail(db, params, today=None):
     args = period(params.get("month"),today)
     if not db.in_transaction:
         db.execute("BEGIN")
-    if "owner" in params:
-        row = customer(db,args,params["owner"])
-        items = db.execute("""SELECT id,day,kind,source,reference,usd,currency,native_amount,awaiting,voided_by,fx_reference
-            FROM profit_entries WHERE owner=? AND day BETWEEN ? AND ? ORDER BY day DESC,id DESC""",
-            (row["id"],args["start"],args["end"]))
-        mapped = db.execute("SELECT 1 FROM billing_customers WHERE user_id=? AND customer_id IS NOT NULL",(row["id"],)).fetchone()
-        return {**args,"customer":row,"items":[dict(i) for i in items],"mapped":bool(mapped),
-                "cash_sync":next((r[0] for r in db.execute("SELECT stamp FROM profit_cash_sync WHERE owner=?",(row["id"],))),None)}
-    plan = params.get("plan","all")
-    outcome = params.get("outcome","all")
-    q = params.get("q","").strip()
-    if plan not in ("all",*PLAN) or outcome not in ("all","unchecked",*OUTCOMES) or len(q)>100:
-        raise ValueError("盈利筛选条件无效")
-    args.update(plan=plan,outcome=outcome,q=q)
-    filtered = """ FROM customers WHERE (:plan='all' OR plan=:plan) AND
-        (:q='' OR instr(lower(name),lower(:q))>0 OR CAST(id AS TEXT)=ltrim(:q,'#')) AND
-        (:outcome='all' OR outcome=:outcome OR (:outcome='unchecked' AND verified=0))"""
-    sums = ", ".join("SUM("+col+") AS "+col for col in AMOUNTS)
-    groups = db.execute(FACTS+"SELECT plan,COUNT(*) AS customers,SUM(verified) AS verified,"
-                        "SUM(outcome='profit') AS winners,SUM(outcome='loss') AS losers,"
-                        "CASE WHEN SUM(fx)=0 AND SUM(net)>0 THEN 100.0*SUM(gross)/SUM(net) END AS margin,"+sums+
-                        filtered+" GROUP BY plan ORDER BY plan",args).fetchall()
-    total = sum(g["customers"] for g in groups)
-    pages = max(1,(total+19)//20)
-    page = min(positive(params.get("page",1)),pages)
-    rows = db.execute(FACTS+"SELECT *"+filtered+
-        " ORDER BY fx>0,CASE WHEN :outcome='profit' THEN -gross ELSE gross END,id LIMIT 20 OFFSET :skip",
-        {**args,"skip":20*(page-1)})
-    return {**args,"groups":[amounts(g) for g in groups],"customers":[amounts(r) for r in rows],
-            "total":total,"pages":pages,"page":page}
+    row = customer(db,args,params["owner"])
+    items = db.execute("""SELECT id,day,kind,source,reference,usd,currency,native_amount,awaiting,voided_by,fx_reference
+        FROM profit_entries WHERE owner=? AND day BETWEEN ? AND ? ORDER BY day DESC,id DESC""",
+        (row["id"],args["start"],args["end"]))
+    mapped = db.execute("SELECT 1 FROM billing_customers WHERE user_id=? AND customer_id IS NOT NULL",(row["id"],)).fetchone()
+    return {**args,"customer":row,"items":[dict(i) for i in items],"mapped":bool(mapped),
+            "cash_sync":next((r[0] for r in db.execute("SELECT stamp FROM profit_cash_sync WHERE owner=?",(row["id"],))),None)}
 
 
 def usd_amount(value):

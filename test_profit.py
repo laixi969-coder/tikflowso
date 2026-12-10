@@ -7,6 +7,7 @@ from urllib.parse import urlparse, parse_qs
 
 import billing
 import profit_ledger as ledger
+from backoffice.profit_report import summarize
 import profit_stripe
 import workspace as ws
 
@@ -30,7 +31,10 @@ class ProfitTests(unittest.TestCase):
         self.db.commit()
 
     def read(self, **params):
-        return ledger.report(self.db,params,self.today)
+        if "owner" in params:
+            return ledger.detail(self.db,params,self.today)
+        period=ledger.period(params.get("month"),self.today)
+        return summarize(period,ledger.monthly_facts(self.db,period),params)
 
     def book(self, action, owner=2, **data):
         with self.db:

@@ -16,9 +16,21 @@ services:
     ports:
       - "127.0.0.1:${TF_PORT:?}:8765"
     environment:
+      TIKFLOWSO_OPS_HOST: 0.0.0.0
+      TIKFLOWSO_OPS_PORT: 8767
+      TIKFLOWSO_OPS_TOKEN_FILE: /run/tikflowso-ops-key
+      TIKFLOWSO_PRODUCT_DIR: /product
       TIKFLOWSO_BACKUP_DIR: /backup
       TIKFLOWSO_BACKUP_CERT: /run/tikflowso-recipient.pem
     volumes:
+      - type: bind
+        source: ${TF_OPS_KEY:?}
+        target: /run/tikflowso-ops-key
+        read_only: true
+      - type: bind
+        source: ${TF_PRODUCT_DIR:?}
+        target: /product
+        read_only: true
       - type: bind
         source: ${TF_BACKUP_DIR:?use deploy.py}
         target: /backup

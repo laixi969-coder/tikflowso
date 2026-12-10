@@ -65,7 +65,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker build -t tikflowso-verify .
-      - run: python3 -c "import deploy; deploy.verify_candidate('tikflowso-verify')"
+      - run: python3 qa/surface_acceptance.py --core-image tikflowso-verify
   dependencies:
     runs-on: ubuntu-latest
     steps:

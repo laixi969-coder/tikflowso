@@ -134,15 +134,15 @@ def effective_plan(db, user):
     return get_user(db, workspace(user))["plan"]
 
 
-def session(db, token):
+def session(db, token, *, audience="product"):
     return db.execute("""SELECT u.* FROM sessions s JOIN users u ON u.id=s.uid
-                         WHERE s.digest=? AND s.expires>?""", (digest(token), now())).fetchone()
+                         WHERE s.digest=? AND s.expires>? AND s.audience=?""", (digest(token), now(), audience)).fetchone()
 
 
-def issue_session(db, uid, *, assured=False):
+def issue_session(db, uid, *, assured=False, audience="product"):
     token = secrets.token_urlsafe(32)
     db.execute("DELETE FROM sessions WHERE expires<=?", (now(),))
-    db.execute("INSERT INTO sessions(digest,uid,expires,assured) VALUES(?,?,?,?)", (digest(token), uid, now()+30*86400,int(assured)))
+    db.execute("INSERT INTO sessions(digest,uid,expires,assured,audience) VALUES(?,?,?,?,?)", (digest(token), uid, now()+30*86400,int(assured),audience))
     return token
 
 

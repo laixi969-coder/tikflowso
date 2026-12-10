@@ -1,3 +1,4 @@
+const opsSession=require('./ops_session.cjs');
 // Rebuild the synthetic media, then exercise the image and video tool pages against a cloud protocol fixture or the selected live cloud provider.
 const fs = require('node:fs');
 const os = require('node:os');
@@ -79,7 +80,10 @@ async function fixtureGateway(){
   }
   return service;
 }
-async function exerciseAdmin(page,base,browser){
+async function exerciseAdmin(page,product,browser){
+  const base=opsSession.origin(path.join(tmp,'qa.db'));
+  const account={email:'qa@contract.invalid',password:'tikflowso-qa-12345'};
+  await opsSession.sign(page,base,account);
   page.setDefaultTimeout(15000);
   const post=(name,data)=>page.request.post(base+'/api/admin/'+name,{data});
   assert.equal((await page.request.get(base+'/api/admin/settings')).status(),403);
@@ -88,6 +92,10 @@ async function exerciseAdmin(page,base,browser){
   const secret=fs.readFileSync(path.join(tmp,'qa.admin-setup.txt'),'utf8').trim();
   await page.getByLabel('首次绑定初始化码').fill(secret);
   await page.getByRole('button',{name:'绑定当前账户'}).click();
+  const codes=(await page.locator('.ca-gate pre').innerText()).trim().split('\n').slice(-8);
+  await opsSession.sign(page,base,{...account,factor:codes[0]});
+  await opsSession.sign(page,product,{...account,factor:codes[1]});
+  await page.reload();await page.locator('nav [data-tab=providers]').click();
   await page.locator('[data-config]').waitFor();
   await page.locator('[data-locale-toggle]').click();
   await page.getByRole('button',{name:'Test connection',exact:true}).waitFor();
@@ -98,12 +106,13 @@ async function exerciseAdmin(page,base,browser){
   await page.getByRole('button',{name:'Prompts',exact:true}).click();
   await page.getByRole('button',{name:'Save prompt',exact:true}).waitFor();
   assert.match(await page.locator('[name=body]').inputValue(),/商品/);
-  await page.getByRole('button',{name:'Provider settings',exact:true}).click();
+  await page.getByRole('button',{name:'Preset vision providers',exact:true}).click();
   await page.locator('[data-locale-toggle]').click();await page.locator('[data-config]').waitFor();
   assert.ok(!fs.existsSync(path.join(tmp,'qa.admin-setup.txt')));
   const outsider=await browser.newContext();
   assert.equal((await outsider.request.get(base+'/api/admin/settings')).status(),401);
-  await outsider.request.post(base+'/api/register',{data:{name:'Other',email:'other@contract.invalid',password:'other-qa-12345'}});
+  await outsider.request.post(product+'/api/register',{data:{name:'Other',email:'other@contract.invalid',password:'other-qa-12345'}});
+  await opsSession.sign(outsider,base,{email:'other@contract.invalid',password:'other-qa-12345'});
   assert.equal((await outsider.request.post(base+'/api/admin/claim',{data:{code:secret}})).status(),403);
   assert.equal((await outsider.request.post(base+'/api/admin/jobs',{data:{provider:'bailian',kind:'sync',revision:0}})).status(),403);
   await outsider.close();
@@ -138,29 +147,29 @@ async function exerciseAdmin(page,base,browser){
   assert.equal(cfg.active,'bailian');assert.ok(cfg.providers.every(p=>p.has_key));
   assert.ok(!JSON.stringify(cfg).includes('contract-only'));
   assert.equal((await post('provider',{provider:'bailian',revision:0,model:'stale'})).status(),409);
-  await page.locator('[data-tab=prompts]').click();
+  await page.locator('nav [data-tab=prompts]').click();
   await page.locator('[name=task]').selectOption('image_translate');
   await page.locator('[name=body]').fill('Fixture custom translation rule.');
   await page.getByRole('button',{name:'保存提示词'}).click();
   await page.getByText('提示词已保存并生效。').waitFor();
-  await page.locator('[data-tab=providers]').click();await page.locator('[data-provider=bailian]').click();
+  await page.locator('nav [data-tab=providers]').click();await page.locator('[data-provider=bailian]').click();
   await runJob('acceptance');
   const records=(await (await page.request.get(base+'/api/admin/jobs')).json()).items;
   assert.deepEqual(records[0].results.map(r=>[r.case,r.passed]),[['en',true],['zh',true],['empty',true],['video',true]]);
   assert.ok(observedPrompts.includes('Fixture custom translation rule.'));
-  await page.locator('[data-tab=prompts]').click();await page.locator('[data-reset]').click();
+  await page.locator('nav [data-tab=prompts]').click();await page.locator('[data-reset]').click();
   await page.getByText('已恢复默认提示词。').waitFor();
-  const generated=await page.request.post(base+'/api/generate',{data:{tool:'promotion',text:'蓝色水杯'}});
+  const generated=await page.request.post(product+'/api/generate',{data:{tool:'promotion',text:'蓝色水杯'}});
   assert.equal((await generated.json()).result,'Fixture text output');
   assert.ok(observedPrompts.some(x=>x?.includes('25 秒')));
   const translator=await browser.newPage({storageState:await page.context().storageState()});
-  await translator.goto(base+'/#tools?tool=text_translate');
+  await translator.goto(product+'/#tools?tool=text_translate');
   await translator.locator('.translation-form textarea').fill('蓝色水杯 500 ml');
   await translator.locator('.translation-form select').selectOption('en');
   await translator.locator('.translation-form button').click();
   await translator.locator('.text-translator output').getByText('Blue cup 500 ml').waitFor();
   assert.equal(await translator.locator('.translation-form textarea').inputValue(),'蓝色水杯 500 ml');
-  await translator.goto(base+'/#dashboard?source=demo&market=GB&days=14');
+  await translator.goto(product+'/#dashboard?source=demo&market=GB&days=14');
   const search=translator.locator('#search-page');
   await search.locator('[name=q]').fill('蓝色水杯 500 ml');
   await search.locator('[data-field=search-kind]').selectOption('products');
@@ -176,13 +185,13 @@ async function exerciseAdmin(page,base,browser){
   const query=new URLSearchParams(new URL(translator.url()).hash.split('?')[1]);
   assert.deepEqual(['q','kind','match','market','days'].map(key=>query.get(key)),['Blue cup 500 ml','products','exact','GB','14']);
   await translator.close();
-  await page.reload();await page.locator('[data-tab=history]').click();
+  await page.reload();await page.locator('nav [data-tab=history]').click();
   const download=page.waitForEvent('download');await page.locator('.ca-run summary').first().click();
   await page.locator('[data-report]').first().click();const report=JSON.parse(fs.readFileSync(await (await download).path()));
   assert.equal(report.status,'passed');assert.equal(report.results.length,4);
-  await page.locator('[data-tab=providers]').click();await page.locator('[data-sync-all]').click();
+  await page.locator('nav [data-tab=providers]').click();await page.locator('[data-sync-all]').click();
   await page.waitForFunction(()=>document.querySelectorAll('.ca-run').length>=21&&!document.querySelector('.ca-run [data-state=running]'));
-  await page.locator('[data-tab=providers]').click();
+  await page.locator('nav [data-tab=providers]').click();
   await page.setViewportSize({width:390,height:844});
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth));
   const image=await page.request.get(base+'/api/admin/sample/en');assert.equal(image.status(),200);
@@ -219,7 +228,7 @@ async function run(){
     await makeFixtures(p);
     if(process.argv.includes('--fixtures'))return;
     if(!live)gateway=await fixtureGateway();
-    server=spawn('python3',['server.py','--port','0','--db',path.join(tmp,'qa.db')],{env,cwd:root,stdio:['ignore','pipe','inherit']});
+    server=spawn('python3',['qa/split_stack.py','--port','0','--db',path.join(tmp,'qa.db')],{env,cwd:root,stdio:['ignore','pipe','inherit']});
     const lines=createInterface({input:server.stdout});const [line]=await once(lines,'line');lines.close();
     const base=line.trim().split(/\s+/).at(-1);
     const errors=[];p.on('pageerror',e=>errors.push(e.message));

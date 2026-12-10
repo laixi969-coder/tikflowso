@@ -17,6 +17,8 @@ def init(db):
       CREATE TABLE IF NOT EXISTS admin_handoff(uid INTEGER PRIMARY KEY,digest TEXT NOT NULL,expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS password_resets(uid INTEGER PRIMARY KEY, digest TEXT UNIQUE NOT NULL, expires INTEGER NOT NULL);
     """)
+    if "audience" not in {r[1] for r in db.execute("PRAGMA table_info(sessions)")}:
+        db.execute("ALTER TABLE sessions ADD COLUMN audience TEXT NOT NULL DEFAULT 'product'")
     if "assured" not in {r[1] for r in db.execute("PRAGMA table_info(sessions)")}:
         db.execute("ALTER TABLE sessions ADD COLUMN assured INTEGER NOT NULL DEFAULT 0")
 

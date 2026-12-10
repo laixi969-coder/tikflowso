@@ -16,15 +16,6 @@ async function api(path,data){
 const time=stamp=>stamp?new Date(stamp*1000).toLocaleString():'尚未同步';
 
 export async function renderAdmin(root, initialTab='dashboard'){
-  const access=await api('access');
-  if(!access.admin){
-    const me=await (await fetch('/api/me')).json();
-    root.innerHTML='<section class="panel ca-gate"><h2>平台管理员登录</h2>'+(me.guest?'<p>请先登录要用于管理此部署的账户。</p><a class="btn primary" href="#account">登录或注册</a>':access.initial_setup?
-      '<form><label>首次绑定初始化码<input type="password" name="code" required autocomplete="off"></label><p>初始化码位于部署主机数据库旁的 <code>*.admin-setup.txt</code> 文件。</p><button class="btn primary">绑定当前账户</button><output role="status"></output></form>':'<p>当前账户没有平台管理权限。</p><a class="btn" href="#account">返回账户设置</a>')+'</section>';
-    const form=root.querySelector('form');
-    if(form)form.onsubmit=async ev=>{ev.preventDefault();try{const result=await api('claim',{code:form.elements.code.value});await renderAdmin(root,'providers');const box=document.createElement('section');box.className='panel';const info=document.createElement('pre');info.textContent='请将密钥添加到验证器，并离线保存一次性恢复码。此处仅显示一次。\n'+result.enrollment.secret+'\n'+result.enrollment.recovery_codes.join('\n');const close=document.createElement('button');close.className='btn';close.textContent='已保存，关闭';close.onclick=()=>box.remove();box.append(info,close);root.prepend(box);}catch(err){form.querySelector('output').textContent=err.message;}};
-    return;
-  }
   let config, selected, prompt, records=[], timer=0, weekly=null, ops=null;
   let tab=initialTab, message='',busy=false,watchId=null;
   let dashboard=null, month='', rankBy='metered', rankGroup='models', outputKind='film', reportRequest=0;

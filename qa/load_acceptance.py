@@ -30,7 +30,7 @@ def start(path,env):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1",0))
         port=sock.getsockname()[1]
-    proc=subprocess.Popen([sys.executable,str(ROOT/"server.py"),"--db",str(path),"--port",str(port)],
+    proc=subprocess.Popen([sys.executable,str(ROOT/"qa/split_stack.py"),"--db",str(path),"--port",str(port)],
                           env=env,stdout=subprocess.PIPE,text=True)
     if not proc.stdout.readline().startswith("tikflowso"):
         proc.terminate()
@@ -66,10 +66,14 @@ def exercise(tmp,seconds):
         client=build_opener(HTTPCookieProcessor(CookieJar()))
         acc={"name":"Acceptance","email":"bench@test.invalid","password":"local-only-12345"}
         fetch(client,base,"/api/register",acc)
-        enrolled=fetch(client,base,"/api/admin/claim",{"code":dbpath.with_suffix(".admin-setup.txt").read_text().strip()})
-        fetch(client,base,"/api/admin/provider",{"provider":"atlas","model":"fixture-vision","key":"fixture-backup",
+        ops=dbpath.with_suffix(".ops-url").read_text()
+        fetch(client,ops,"/api/login",acc)
+        enrolled=fetch(client,ops,"/api/admin/claim",{"code":dbpath.with_suffix(".admin-setup.txt").read_text().strip()})
+        fetch(client,ops,"/api/login",{**acc,"factor":enrolled["enrollment"]["recovery_codes"][1]})
+        fetch(client,base,"/api/login",{**acc,"factor":enrolled["enrollment"]["recovery_codes"][2]})
+        fetch(client,ops,"/api/admin/provider",{"provider":"atlas","model":"fixture-vision","key":"fixture-backup",
                                                 "activate":True,"revision":0})
-        fetch(client,base,"/api/admin/prompt",{"name":"ideas","text":"Recovery fixture","revision":1})
+        fetch(client,ops,"/api/admin/prompt",{"name":"ideas","text":"Recovery fixture","revision":1})
         with closing(server.connect()) as db,db:
             db.execute("UPDATE users SET plan='team' WHERE email=?",(acc["email"],))
         yearly=fetch(client,base,"/api/overview?source=history&days=365")
@@ -125,7 +129,9 @@ def exercise(tmp,seconds):
         try:
             fresh=build_opener(HTTPCookieProcessor(CookieJar()))
             fetch(fresh,newbase,"/api/login",{**acc,"factor":enrolled["enrollment"]["recovery_codes"][0]})
-            recovered=fetch(fresh,newbase,"/api/admin/settings")
+            ops=backup_path.with_suffix(".ops-url").read_text()
+            fetch(fresh,ops,"/api/login",{**acc,"factor":enrolled["enrollment"]["recovery_codes"][3]})
+            recovered=fetch(fresh,ops,"/api/admin/settings")
             assert recovered["active"]=="atlas" and next(p for p in recovered["providers"] if p["name"]=="atlas")["has_key"]
             assert next(p for p in recovered["prompts"] if p["name"]=="ideas")["text"]=="Recovery fixture"
             assert (target/"tikflowso.providers.json").stat().st_mode & 0o777==0o600

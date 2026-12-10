@@ -45,7 +45,7 @@ const faqs = [
   {question:["图表为空时先检查什么？","Why is my chart empty?"],answer:["确认市场、数据源和截止日，再在资源中心查看最新快照覆盖。导入后台分配给本工作区的来源后，点击「查看导入结果」即可进入对应市场。","Check the market, source and end date, then inspect the latest snapshot coverage. After importing workspace data, use the results link to open the matching market."],action:["查看快照与导入","Open snapshots and imports"],view:"resources",params:{section:"imports"}},
   {question:["为什么成交额环比显示缺失？","Why is period growth missing?"],answer:["先比较相邻两个等长窗口。任一窗口缺少观测日，或前一期成交额为零时，系统无法给出可比较的增长率。下载市场报告可以核对本期覆盖天数。","Growth compares two adjacent windows of equal length. An incomplete window or a zero prior GMV leaves growth unavailable. The market report includes the current coverage counts."],action:["查看市场报告","Open market reports"],view:"resources",params:{section:"reports"}},
   {question:["怎样导出当前筛选结果？","How do I export filtered results?"],answer:["在对象库应用市场、周期、品类和数值区间，点击「导出 CSV」。大榜单可用「后台导出」，然后在导出中心取回文件。导出行数受工作区套餐限制。","Apply a market, date window, category and metric ranges in a library. Download the CSV, or queue a larger export and retrieve it in the export center. Row allowances depend on the workspace plan."],action:["打开商品库","Open product library"],view:"products"},
-  {question:["上线后在哪里填写模型 key？","Where do I add model keys after deployment?"],answer:["在账户页登录。通过部署命令显示的一次性绑定码取得平台管理员权限，打开管理员后台，选择供应商、模型并保存密钥，然后运行样例验收。","Sign in and claim platform administration with the one-time code from deployment. In the admin console, select the provider and model, save the key, then run the sample checks."],action:["打开管理员后台","Open admin console"],view:"admin"},
+  {question:["在哪里设置我的模型服务？","Where do I configure my models?"],answer:["登录后，从账户页打开「我的模型平台」，填写供应商地址和密钥。添加的模型供你提交的任务使用。","In Account, open My model platforms and add a provider URL and key for your own tasks."],action:["打开账户设置","Open account settings"],view:"account"},
   {question:["在哪里配置浏览器扩展和 API？","Where do I find the extension and API setup?"],answer:["开放平台提供扩展 ZIP、Chrome 安装步骤、只读 API 密钥及 CLI 示例。创建 API 密钥后，将当次显示的值保存到自己的凭据管理器。","The API platform includes the extension ZIP, Chrome setup, read-only keys and CLI examples. Save a newly created key in your credential manager while it is visible."],action:["打开开放平台","Open API platform"],view:"api"},
 ];
 const playbooks = [
@@ -123,7 +123,7 @@ class ResourceCenter extends HTMLElement {
   configure(context) {
     this.scope={market:context.market,source:context.source,date:context.date,days:context.days};
     this.context=context;
-    this.section=Object.hasOwn(sections,context.params.section) || context.params.section==="support-inbox" ? context.params.section : "";
+    this.section=Object.hasOwn(sections,context.params.section) ? context.params.section : "";
     this.category=context.params.category||"";
     this.render();
   }
@@ -180,7 +180,7 @@ async function supportRequest(operator, params={}, data) {
 function caseNumber() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,"0")).join("");
 }
-async function renderSupport(box,context,scope,draft) {
+export async function renderSupport(box,context,scope,draft) {
   const operator=context.params.section==="support-inbox";
   const section=operator?"support-inbox":"partners";
   const id=context.params.ticket || "";

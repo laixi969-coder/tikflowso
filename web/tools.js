@@ -1,5 +1,5 @@
 import "./resource-center.js";
-import {capacityPanel,bindCapacity,renderCapacityReview} from './monitor-capacity.js';
+import {capacityPanel,bindCapacity} from './monitor-capacity.js';
 import { localMessage } from "./locale.js";
 import {decisionHistory,reviewDecision} from './research-decisions.js';
 import { renderTranslation } from "./text-translation.js";
@@ -285,14 +285,14 @@ async function account(root,c){
   const email=field('邮箱','email','email','','required autocomplete="email"'),pw=(fresh)=>field('密码','password','password','','required minlength="10" autocomplete="'+(fresh?'new-password':'current-password')+'"');
   if(u.guest){
     const referral=new URLSearchParams(location.search).get('ref')||'';
-    root.innerHTML='<div class="tf-grid">'+panel('登录',form('login',email+pw(false)+field('管理员动态码或恢复码','factor','password','','autocomplete="one-time-code"'),'登录工作区'))+
+    root.innerHTML='<div class="tf-grid">'+panel('登录',form('login',email+pw(false)+'<details><summary>使用两步验证</summary>'+field('动态码或恢复码','factor','password','','autocomplete="one-time-code"')+'</details>','登录工作区'))+
       panel('注册个人账户',form('register',field('显示名称','name','text','','required maxlength="60"')+email+pw(true)+field('推荐码（选填）','referral_code','text',referral)+'<label><span><input type="checkbox" name="referral_consent" value="yes"> 我同意将此账户与填写的推荐码关联</span></label>','创建账户'))+'</div>';
     root.insertAdjacentHTML('beforeend','<details><summary>找回密码</summary>'+form('password-reset',field('找回凭证','token','password','','required')+pw(true),'设置新密码')+'</details>');
     mountForm(root,'password-reset',async(d,out)=>{await get('password/reset',d);show(out,'密码已更新，请重新登录。');});
     for(const action of ['login','register'])mountForm(root,action,async d=>{if(action==='register')d.referral_consent=d.referral_consent==='yes';await get(action,d);location.reload();});return;
   }
-  const isOwner=u.role==='owner',cfg=conf.billing,access=await get('admin/access');
-  root.innerHTML='<div class="tf-grid">'+panel(esc(u.name),'<a class="btn" href="#account?section=models">我的模型平台</a> '+(access.admin||access.initial_setup?'<a class="btn" href="#admin">管理员后台</a>':'')+note(esc(u.email)+' · '+(isOwner?'工作区所有者':'团队成员'))+
+  const isOwner=u.role==='owner',cfg=conf.billing;
+  root.innerHTML='<div class="tf-grid">'+panel(esc(u.name),'<a class="btn" href="#account?section=models">我的模型平台</a> '+note(esc(u.email)+' · '+(isOwner?'工作区所有者':'团队成员'))+
     '<p class="tf-big">'+esc(u.plan.toUpperCase())+'</p>'+form('logout','','退出登录'))+
     panel('本月额度','<div class="tf-reading"><span>开发者 API 调用</span><b>'+Number(u.usage.api||0)+' / '+u.limits.api+'</b></div><div class="tf-reading"><span>生成任务</span><b>'+Number(u.usage.generation||0)+' / '+u.limits.generation+'</b></div><div class="tf-reading"><span>今日导出行数</span><b>'+Number(u.usage.export_rows||0)+' / '+u.limits.export_rows+'</b></div><div class="tf-reading"><span>今日详情浏览</span><b>'+Number(u.usage.detail_views||0)+' / '+u.limits.detail_views+'</b></div><div class="tf-reading"><span>并行监控上限</span><b>'+u.limits.monitors+'</b></div>')+
     (isOwner?panel('订阅管理',cfg.configured?form('checkout','<label>套餐<select name="plan"><option value="pro">Pro</option><option value="team">Team</option></select></label>','前往结账')+(cfg.has_customer?form('portal','','管理账单与订阅'):''):note('当前使用本地账户。连接 Stripe 并配置套餐价格后，可在此订阅及管理账单。')):'')+
@@ -319,8 +319,7 @@ async function account(root,c){
     });
   }
   root.insertAdjacentHTML('beforeend','<p><a href="/privacy.html">数据使用、隐私与账号注销 · Privacy</a></p>');
-  root.insertAdjacentHTML('beforeend',form('revoke-sessions','','退出所有设备')+'<details><summary>平台管理员交接</summary>'+form('admin-handoff','','生成十分钟账户交接凭证')+'</details>');
-  mountForm(root,'admin-handoff',async(d,out)=>{const result=await get('admin-handoff',{});show(out,'仅交给核对过身份的部署管理员。\\n'+result.proof);});
+  root.insertAdjacentHTML('beforeend',form('revoke-sessions','','退出所有设备'));
   mountForm(root,'revoke-sessions',async()=>{await get('sessions/revoke',{});location.reload();});
   mountForm(root,'logout',async()=>{await get('logout',{});localStorage.removeItem('tikflowso-scope');location.reload();});
   for(const a of ['checkout','portal'])mountForm(root,a,async d=>{const r=await get(a,d);location.assign(r.url);});
@@ -495,18 +494,17 @@ export async function renderTools(root,c){
   const view=c.view,key=view==='agent'?'agent':c.params?.tool;
   try{
     if(key==='agent'){const {renderChat}=await import('./chat.js');return await renderChat(root,c,{get,form,panel,note,esc,scopeFor,mountForm,show});}
-    if((view==='admin'||view==='account')&&c.params?.section==='models'){
-      const access=await get(view==='admin'?'admin/access':'me');
-      if(view==='admin'?access.admin:!access.guest){
+    if(view==='account'&&c.params?.section==='models'){
+      const access=await get('me');
+      if(!access.guest){
         const {modelPlatforms}=await import('./model-platforms.js');
-        return await modelPlatforms(root,view==='admin',{get,esc});
+        return await modelPlatforms(root,false,{get,esc});
       }
     }
     if(key==='remake'){
       const {renderRemake}=await import('./remake.js');
       return await renderRemake(root,c,{get,esc});
     }
-    if(view==='admin'){const {renderAdmin}=await import('./admin.js');return renderAdmin(root);}
     if(view==='account')return await account(root,c);
     if(view==='plans'){
       const [plans,me,config]=await Promise.all([get('plans'),get('me'),get('config')]);
@@ -524,7 +522,6 @@ export async function renderTools(root,c){
       root.innerHTML=panel('文本翻译','<div class="text-translator"></div>');
       return await renderTranslation(root.querySelector('.text-translator'),get,scopeFor(c));
     }
-    if(key==='capacity-review')return await renderCapacityReview(root,get);
     if(key==='exports')return await exportCenter(root);
     if(key==='transcribe')return await transcribeMedia(root);
     if(key==='alerts')return await alertCenter(root);

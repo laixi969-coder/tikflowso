@@ -19,3 +19,6 @@
 !/remake/
 !/remake/**
 **/__pycache__/
+!/backoffice/
+!/backoffice/**
+**/__pycache__/

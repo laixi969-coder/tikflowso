@@ -1,5 +1,8 @@
 // Additional interface copy for tools, imports and platform administration.
 export default {
+  "使用两步验证": "Use two-step verification",
+  "动态码或恢复码": "Authenticator or recovery code",
+  "运营后台": "Operations console",
   "未入调用账的模型费用": "Model costs outside the call ledger",
   "查看客户毛利": "View customer gross profit",
   "查看模型成本": "View model costs",

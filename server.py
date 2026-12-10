@@ -3,6 +3,7 @@ import argparse
 import csv
 import fcntl
 import hashlib
+import hmac
 import io
 import json
 import logging
@@ -160,6 +161,9 @@ def csv_export(db,params,*,scope=None):
 class Handler(BaseHTTPRequestHandler):
     server_version = "tikflowso"
 
+    audience = "product"
+    cookie_name = "tikflowso"
+
     def log_message(self, fmt, *args):
         pass
 
@@ -184,7 +188,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length",str(len(payload)))
         self.send_header("Cache-Control",getattr(self,"cache_control","no-store"))
         if getattr(self,"fresh",None):
-            cookie=f"tikflowso={self.fresh}; HttpOnly; Path=/; SameSite=Lax; Max-Age=2592000"
+            cookie=f"{self.cookie_name}={self.fresh}; HttpOnly; Path=/; SameSite=Lax; Max-Age=2592000"
             if os.environ.get("TIKFLOWSO_PUBLIC_URL","").startswith("https://"): cookie+="; Secure"
             self.send_header("Set-Cookie",cookie)
         for k,v in (headers or {}).items(): self.send_header(k,v)
@@ -194,15 +198,15 @@ class Handler(BaseHTTPRequestHandler):
     def current(self,db,create=True):
         cookie = SimpleCookie()
         cookie.load(self.headers.get("Cookie",""))
-        token = cookie.get("tikflowso")
+        token = cookie.get(self.cookie_name)
         self.token = token.value if token else ""
-        user = ws.session(db,self.token) if token else None
+        user = ws.session(db,self.token,audience=self.audience) if token else None
         if user is not None and platform_admin.access(db,user)["admin"]:
             if not db.execute("SELECT 1 FROM sessions WHERE digest=? AND assured=1",(ws.digest(self.token),)).fetchone():
                 user=None
         if user is None and create:
             user = ws.guest(db)
-            self.fresh = ws.issue_session(db,user["id"])
+            self.fresh = ws.issue_session(db,user["id"],audience=self.audience)
             self.token = self.fresh
         return user
 
@@ -215,6 +219,8 @@ class Handler(BaseHTTPRequestHandler):
         public_host=public.netloc
         if not (host == public_host and host or re.fullmatch(r"(?:localhost|127\.0\.0\.1|\[::1\])(?::[0-9]+)?",host)):
             raise ws.RequestError(403,"未知站点域名，请检查 TIKFLOWSO_PUBLIC_URL")
+        if self.audience=="product" and (path.startswith(("/api/admin/","/internal/")) or path=="/api/admin-handoff"):
+            raise LookupError("页面不存在")
         if path == "/health" and self.command=="GET":
             try:
                 with closing(connect()) as db:
@@ -234,6 +240,13 @@ class Handler(BaseHTTPRequestHandler):
                 with closing(connect()) as db,db: self.current(db)
                 path="/index.html"
             base = ROOT / "web"
+            directory = os.environ.get("TIKFLOWSO_PRODUCT_DIR")
+            if directory:
+                version = json.loads((Path(directory) / "active.json").read_text())["current"]
+                if not re.fullmatch(r"[0-9a-f]{64}", version):
+                    raise ws.RequestError(503, "产品版本不可用")
+                base = Path(directory) / version
+            base = base.resolve()
             file=(base/path.lstrip("/")).resolve()
             if not file.is_relative_to(base) or not file.is_file(): raise LookupError("页面不存在")
             if path!="/index.html":
@@ -300,7 +313,7 @@ class Handler(BaseHTTPRequestHandler):
                     data=body_json(raw) if self.command=="POST" else {}
                     if action=="claim" and self.command=="POST":
                         result=platform_admin.claim(db,user,DATABASE,data.get("code"))
-                        self.fresh=ws.issue_session(db,user["id"],assured=True)
+                        self.fresh=ws.issue_session(db,user["id"],audience=self.audience)
                         db.commit()
                         return self.reply(200,result)
                     platform_admin.require(db,user)
@@ -308,8 +321,20 @@ class Handler(BaseHTTPRequestHandler):
                         return self.reply(200,admin_dashboard.report(db,params.get("month"),params.get("rank_by","metered")))
                     if action=="customers" and self.command=="GET":
                         return self.reply(200,customer_operations.report(db,params))
-                    if action=="profit" and self.command=="GET":
-                        return self.reply(200,profit_ledger.report(db,params))
+                    if action=="balance-facts" and self.command=="GET":
+                        period=profit_ledger.period(params.get("month"))
+                        facts=profit_ledger.monthly_facts(db,period)
+                        self.send_response(200)
+                        self.send_header("Content-Type","application/x-ndjson")
+                        self.send_header("Cache-Control","no-store")
+                        self.end_headers()
+                        self.wfile.write(json.dumps(period).encode()+b"\n")
+                        for row in facts:
+                            self.wfile.write(json.dumps(row,ensure_ascii=False).encode()+b"\n")
+                        self.wfile.write(b'{"complete":true}\n')
+                        return
+                    if action=="profit" and self.command=="GET" and "owner" in params:
+                        return self.reply(200,profit_ledger.detail(db,params))
                     if action=="profit-entry" and self.command=="POST":
                         result=profit_ledger.save(db,user,data)
                         db.commit()
@@ -626,7 +651,7 @@ class Handler(BaseHTTPRequestHandler):
             if path=="/api/register":
                 partnerships.attribute(db,uid,data.get("referral_code"),data.get("referral_consent",False))
             db.execute("DELETE FROM sessions WHERE digest=?", (ws.digest(self.token),))
-            self.fresh=ws.issue_session(db,uid,assured=assured)
+            self.fresh=ws.issue_session(db,uid,assured=assured,audience=self.audience)
             return ws.me(db,ws.get_user(db,uid))
         if path=="/api/team/remove":
             ws.admin(user)
@@ -732,6 +757,29 @@ class Handler(BaseHTTPRequestHandler):
     do_GET=do_POST=dispatch
 
 
+class InternalHandler(Handler):
+    audience = "operations"
+    cookie_name = "tikflowso_ops"
+
+    def handle_request(self,stack):
+        # The public listener never maps this namespace. Only the operations service
+        # holds the internal credential. Named commands still enforce the user's role.
+        auth=self.headers.get("Authorization","")
+        if not hmac.compare_digest(auth.encode(),self.server.service_auth):
+            raise ws.RequestError(403,"服务身份无效")
+        route=urlsplit(self.path)
+        path=route.path.removeprefix("/internal/v1/")
+        if not route.path.startswith("/internal/v1/") or not re.fullmatch(r"[a-z][a-z0-9/-]*",path):
+            raise LookupError("未知内部接口")
+        if path=="ready" and self.command=="GET":
+            return self.reply(200,{"contract":1})
+        allowed={"GET":{"me"},"POST":{"login","logout","admin-handoff"}}
+        if not (path in allowed.get(self.command,set()) or path.startswith("admin/")):
+            raise LookupError("未知内部接口")
+        self.path="/api/"+path+("?"+route.query if route.query else "")
+        return super().handle_request(stack)
+
+
 def worker(stop):
     while not stop.wait(60):
         try:
@@ -771,6 +819,9 @@ def main():
     logging.basicConfig(level=logging.INFO,format='%(message)s')
     settings.load()
     parser=argparse.ArgumentParser(description="tikflowso 本地分析服务")
+    parser.add_argument("--ops-port",type=int,default=os.environ.get("TIKFLOWSO_OPS_PORT"),
+                        help="Private core API port for the operations service")
+    parser.add_argument("--ops-host",default=os.environ.get("TIKFLOWSO_OPS_HOST","127.0.0.1"))
     parser.add_argument("--db",type=Path,default=DATABASE)
     parser.add_argument("--port",type=int,default=8765)
     parser.add_argument("--host",default="127.0.0.1")
@@ -784,8 +835,16 @@ def main():
         fcntl.flock(instance_lock,fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
         parser.exit(1, "此数据库已有服务在运行\n")
+    private=None
+    if args.ops_port is not None:
+        token=Path(os.environ["TIKFLOWSO_OPS_TOKEN_FILE"]).read_text().strip()
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{32,128}",token): parser.error("内部服务凭据格式无效")
+        private=request_limits.Server((args.ops_host,args.ops_port),InternalHandler)
+        private.service_auth=("Bearer "+token).encode()
     initialize()
     httpd=request_limits.Server((args.host,args.port),Handler)
+    if private:
+        threading.Thread(target=private.serve_forever,daemon=True).start()
     stop=threading.Event()
     threading.Thread(target=worker,args=(stop,),daemon=True).start()
     for task in (remake_works.run_one,export_jobs.run_one,notifications.run_one,billing.retry_one):
@@ -795,6 +854,9 @@ def main():
     except KeyboardInterrupt: pass
     finally:
         stop.set()
+        if private:
+            private.shutdown()
+            private.server_close()
         httpd.server_close()
         instance_lock.close()
 

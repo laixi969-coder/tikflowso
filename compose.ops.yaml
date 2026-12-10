@@ -1,0 +1,31 @@
+services:
+  operations:
+    build:
+      context: .
+      dockerfile: backoffice/Dockerfile
+    image: ${TF_OPS_IMAGE:?use deploy.py}
+    user: "${TF_UID:?}:${TF_GID:?}"
+    init: true
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    mem_limit: 256m
+    cpus: 1.0
+    pids_limit: 96
+    ports:
+      - "127.0.0.1:${TF_OPS_PORT:?}:8766"
+    environment:
+      TIKFLOWSO_OPS_CORE: http://app:8767
+      TIKFLOWSO_ADMIN_URL: ${TF_OPS_URL:?}
+      TIKFLOWSO_OPS_TOKEN_FILE: /run/tikflowso-ops-key
+    volumes:
+      - type: bind
+        source: ${TF_OPS_KEY:?}
+        target: /run/tikflowso-ops-key
+        read_only: true
+    healthcheck:
+      test: ["CMD","python","-c","import json,urllib.request; assert json.load(urllib.request.urlopen('http://127.0.0.1:8766/health',timeout=3))['contract']==1"]
+      interval: 3s
+      timeout: 4s
+      retries: 6

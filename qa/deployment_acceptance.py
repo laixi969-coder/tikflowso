@@ -16,13 +16,43 @@ import tempfile
 from urllib.error import HTTPError
 from urllib.request import build_opener, HTTPCookieProcessor, Request
 
-from load_acceptance import fetch, ROOT
+from load_acceptance import fetch as request, ROOT
+import account_security
+import time
 import backup_vault
 
 RECOVERY=[]
+SECRET=None
+OPS={}
+OPS_CLIENTS={}
+
+
+def ops_url(home,base):
+    path=home/"operations.json"
+    return json.loads(path.read_text())["url"] if path.is_file() else base
+
+
+def fetch(c,base,path,data=None,raw=False):
+    if path.startswith("/api/admin/") and base in OPS:
+        origin=OPS[base]
+        if origin not in OPS_CLIENTS:
+            ops=client()
+            if path not in ("/api/admin/access","/api/admin/claim"): login(ops,origin)
+            OPS_CLIENTS[origin]=ops
+        c,base=OPS_CLIENTS[origin],origin
+    return request(c,base,path,data,raw)
 
 def login(c,base):
-    fetch(c,base,"/api/login",{**ACCOUNT,**({"factor":RECOVERY.pop()} if RECOVERY else {})})
+    if RECOVERY:
+        return request(c,base,"/api/login",{**ACCOUNT,"factor":RECOVERY.pop()})
+    if SECRET:
+        for _ in range(3):
+            try:
+                return request(c,base,"/api/login",{**ACCOUNT,"factor":account_security.totp(SECRET,int(time.time())//30)})
+            except HTTPError as exc:
+                if exc.code!=401: raise
+                time.sleep(30-time.time()%30+.1)
+    return request(c,base,"/api/login",ACCOUNT)
 
 def user_bundles(home):
     return sorted(p for p in (home/"backups").iterdir() if p.name[:1].isdigit())
@@ -66,7 +96,7 @@ def account_state(base):
 
 
 def container(home):
-    return subprocess.check_output(["docker","ps","-q","--filter","label=com.docker.compose.project="+project(home)],
+    return subprocess.check_output(["docker","ps","-q","--filter","label=com.docker.compose.project="+project(home),"--filter","label=com.docker.compose.service=app"],
                                    text=True).strip()
 
 
@@ -77,10 +107,12 @@ def clean(home):
         if ids:
             subprocess.run(["docker",*removal,*ids],check=True,stdout=subprocess.DEVNULL)
     for tag in ("current","previous"):
-        subprocess.run(["docker","image","rm",project(home)+":"+tag],capture_output=True)
+        subprocess.run(["docker","image","rm",project(home)+":"+tag,project(home)+"-ops:"+tag],capture_output=True)
+    subprocess.run(["docker","image","rm",project(home)+"-ops:candidate"],capture_output=True)
 
 
 def exercise(tmp, previous_ref, weights=None, speech=None, previous_package=None):
+    global SECRET
     live, recovered, unclaimed = tmp/"live", tmp/"recovered", tmp/"unclaimed"
     first_port, second_port = free_port(), free_port()
     while second_port == first_port:
@@ -114,8 +146,16 @@ def exercise(tmp, previous_ref, weights=None, speech=None, previous_package=None
         original_code = token.read_bytes()
         assert not any("admin-setup" in p.name for p in bootstrap_bundle.iterdir())
         fetch(c,base,"/api/register",ACCOUNT)
+        if ops_url(live,base)!=base:
+            OPS[base]=ops_url(live,base)
+            OPS_CLIENTS[OPS[base]]=client()
+            request(OPS_CLIENTS[OPS[base]],OPS[base],"/api/login",ACCOUNT)
         claimed=fetch(c,base,"/api/admin/claim",{"code":token.read_text().strip()})
         RECOVERY.extend(claimed.get("enrollment",{}).get("recovery_codes",[]))
+        SECRET=claimed.get("enrollment",{}).get("secret")
+        if base in OPS:
+            login(OPS_CLIENTS[OPS[base]],OPS[base])
+            login(c,base)
         assert not token.exists()
         fetch(c,base,"/api/admin/provider",{"provider":"atlas","model":"qa-vision","key":"","activate":True,"revision":0})
         fetch(c,base,"/api/admin/prompt",{"name":"ideas","text":"Deployment rehearsal","revision":1})
@@ -134,6 +174,7 @@ def exercise(tmp, previous_ref, weights=None, speech=None, previous_package=None
         print("PASS clean install, admin claim, five empty providers and ten blocked inference actions",flush=True)
 
         command(live,"upgrade")
+        OPS[base]=ops_url(live,base)
         current = container(live)
         assert current and before != current
         if previous_ref or previous_package:
@@ -143,7 +184,9 @@ def exercise(tmp, previous_ref, weights=None, speech=None, previous_package=None
             credential=tmp/"qa-factor.json"
             subprocess.run([sys.executable,str(ROOT/"manage.py"),"recover-admin","--db",str(live/"data/tikflowso.sqlite3"),
                             "--email",ACCOUNT["email"],"--out",str(credential)],check=True,stdout=subprocess.DEVNULL)
-            RECOVERY.extend(json.loads(credential.read_text())["recovery_codes"])
+            enrollment=json.loads(credential.read_text())
+            SECRET=enrollment["secret"]
+            RECOVERY.extend(enrollment["recovery_codes"])
             login(c,base)
         assert fetch(c,base,"/api/me")["platform_admin"] and account_state(base) == expected
         assert len(user_bundles(live))==2
@@ -176,6 +219,7 @@ def exercise(tmp, previous_ref, weights=None, speech=None, previous_package=None
         with backup_vault.unpack(bundle,key) as clear:
             assert set(json.loads((clear/"manifest.json").read_text())) == {"tikflowso.sqlite3","tikflowso.providers.json","service.env"}
         command(recovered,"restore",bundle,"--restore-key",key,"--port",second_port,"--public-url",other)
+        OPS[other]=ops_url(recovered,other)
         assert account_state(other)==expected and not (recovered/"data/tikflowso.admin-setup.txt").exists()
         running = container(recovered)
         config_path = "/app/.data/tikflowso.providers.json"
@@ -248,7 +292,7 @@ def exercise(tmp, previous_ref, weights=None, speech=None, previous_package=None
         print("PASS failed upgrade rollback, occupied target protection and corrupt backup rejection",flush=True)
         port = free_port()
         command(unclaimed,"restore",bootstrap_bundle,"--port",port,"--restore-key",key)
-        access = fetch(client(),f"http://127.0.0.1:{port}","/api/admin/access")
+        access = request(client(),ops_url(unclaimed,f"http://127.0.0.1:{port}"),"/api/admin/access")
         assert access["initial_setup"] and not access["admin"]
         assert (unclaimed/"data/tikflowso.admin-setup.txt").read_bytes() != original_code
         print("PASS recovery before first admin claim issues a fresh setup code",flush=True)

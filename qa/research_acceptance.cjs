@@ -1,3 +1,4 @@
+const opsSession=require('./ops_session.cjs');
 // Run the product research path against a private, synthetic merchant and a temporary database.
 const assert = require('node:assert/strict');
 const { execFileSync, spawn } = require('node:child_process');
@@ -173,9 +174,9 @@ async function verify(base, page, dir, db, env) {
   console.log('PASS duplicate product names, products beyond rank 20, video switching products, and CSV ranking');
   await detailFromRanking('p21', 3);
   await checkDecision(page, base, upload, rows);
-  await post(page, base, 'admin/claim', { code: fs.readFileSync(path.join(dir, 'research.admin-setup.txt'), 'utf8').trim() });
-  await page.goto(base + '/#admin');
-  await page.locator('[data-tab=weekly]').click();
+  const ops=await opsSession.enroll(page,db,{email:'pilot@test.invalid',password:'local-test-12345'},base);
+  await page.goto(ops+'/#admin');
+  await page.locator('nav [data-tab=weekly]').click();
   const cohort = page.locator('[data-weekly-research] [data-cohort=imported]');
   await cohort.waitFor();
   assert.deepEqual((await cohort.locator('td').allTextContents()).slice(-3), ['1', '1', '100%']);
@@ -203,7 +204,7 @@ async function main() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tikflowso-research-'));
   const db = path.join(dir, 'research.db');
   const env = { PATH: process.env.PATH, PYTHONDONTWRITEBYTECODE: '1', TIKFLOWSO_ENV_FILE: path.join(dir, 'empty.env') };
-  const server = spawn('python3', ['server.py', '--db', db, '--port', '0'], { cwd: root, env, stdio: ['ignore', 'pipe', 'inherit'] });
+  const server = spawn('python3', ['qa/split_stack.py', '--db', db, '--port', '0'], { cwd: root, env, stdio: ['ignore', 'pipe', 'inherit'] });
   const exited = once(server, 'exit');
   let browser;
   try {

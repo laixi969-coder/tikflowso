@@ -43,8 +43,18 @@ python3 deploy.py
 **上线域名**　在已有 HTTPS 反向代理的主机上，可直接以自己的真实域名执行下面的首装命令。代理上游为 `127.0.0.1:8765`，转发时保留浏览器的 Host。云端视频请求最大 48 MiB，启用时把代理请求体上限及读取超时调到能容纳该任务的大小。端口可由 `--port` 指定，部署脚本会记住。域名证书及 DNS 由托管方配置。
 
 ```sh
-python3 deploy.py --public-url https://research.example.com
+python3 deploy.py --public-url https://research.example.com --admin-url https://ops.example.com
 ```
+
+**独立发布**　产品地址面向客户，运营地址面向员工。分别把两个域名反代到产品端口和后台端口，并保留 Host。后台端口可用 `--admin-port` 指定，默认是产品端口加一。首次升级老部署执行 `python3 deploy.py upgrade --home /部署实例`，之后使用下列命令选择发布范围。
+
+| 改动 | 发布 | 回滚 |
+|---|---|---|
+| 客户产品页面、样式、脚本 | `deploy.py product-release` | `deploy.py product-rollback` |
+| 运营页面、后台接口和毛利报表分组 | `deploy.py admin-release` | `deploy.py admin-rollback` |
+| 计费、正式账本、持久数据、核心权限与任务处理 | `deploy.py upgrade` | 按下方独立恢复流程操作 |
+
+命令使用 `python3` 运行并传同一个 `--home`。产品版本通过静态资源目录原子切换。后台版本包含页面和 Python 服务；发布时只替换运营容器，失败时恢复前一个镜像。后台容器只持有内部服务凭据，通过带版本的私有接口访问核心服务，SQLite 和工作队列由核心实例持有。生产代理只转发两个公开入口。私有端口 8767 仅用于容器网络。后台登录需要平台角色和动态码或恢复码；首次绑定后须重新验证。
 
 **持久化**　默认实例目录为 `~/.local/share/tikflowso`，也可在每条命令中用相同的 `--home` 指定位置。其 `data/` 挂载到容器的 `/app/.data`。数据库保存账户、平台角色、业务记录及导出文件；`tikflowso.providers.json` 保存后台模型、key 与提示词；`service.env` 保存部署域名及可选服务配置。后两份文件含明文凭据，使用 0600 权限。后台保存即时生效，手动修改 `service.env` 后执行升级命令生效。请使用加密磁盘存放在线数据和密钥。容器仅挂载备份公钥。
 
@@ -55,7 +65,7 @@ python3 deploy.py --public-url https://research.example.com
 | 升级 | 取得新版代码后运行 `python3 deploy.py upgrade`。候选镜像先运行整套回归，再暂停旧服务、生成加密备份并启动新镜像；启动失败时，脚本用旧镜像和备份恢复已有容器实例 |
 | 在线备份 | `python3 deploy.py backup`。命令打印新目录，位于实例的 `backups/` 下。可用 `--backup-dir` 指向独立的已挂载备份卷。部署每天按 UTC 自动生成一个加密副本 |
 | 校验 | `python3 manage.py verify-deployment --dir /绝对路径/备份目录 --restore-key /原实例/recovery/private.pem`。核对 SHA-256、SQLite 完整性、外键、表行数和分市场商品金额 |
-| 独立恢复 | `python3 deploy.py restore /绝对路径/备份目录 --restore-key /原实例/recovery/private.pem --home /绝对路径/新实例 --port 8766`。可加 `--public-url` 更改对外地址；验证完成后再切换代理 |
+| 独立恢复 | `python3 deploy.py restore /绝对路径/备份目录 --restore-key /原实例/recovery/private.pem --home /绝对路径/新实例 --port 8775`。可加 `--public-url` 更改对外地址；验证完成后再切换代理 |
 | 暂停 | `python3 deploy.py stop`。数据保留，运行 `python3 deploy.py` 可重新启动 |
 
 恢复包包含数据库、已保存的后台配置及已有的 `service.env`。初始化码仅在尚未绑定管理员的目标上重新生成。模型目录缓存可在后台重新同步；自备转写权重、授权供数文件、通知路由和汇率文件需另外迁移到配置指定的位置。容器内文件路径以 `/app/.data/` 开头。
@@ -140,9 +150,9 @@ python3 server.py
 
 ### 部署后填写云端密钥
 
-部署后，访问工作台网址的 `/#admin`。本机可直接打开[云端 API 管理后台](http://127.0.0.1:8765/#admin)。图片翻译和视频镜头分析使用云端推理，无需下载视觉模型。
+部署后使用独立的运营网址。默认本机可打开[运营后台](http://127.0.0.1:8766/)。图片翻译和视频镜头分析使用云端推理，无需下载视觉模型。
 
-1. 登录你要用于平台管理的工作台账户。首次启动会在数据库旁生成一次性初始化码，默认路径为 `.data/tikflowso.admin-setup.txt`。在后台输入后绑定当前账户，初始化码随即失效。其他工作区的所有者仍使用原有工作区权限。保存验证器密钥和八个一次性恢复码。1.3.1 的已有管理员、丢失验证器的管理员，可在核实身份后由宿主机执行 `manage.py recover-admin`。新管理员通过账户页生成交接凭证。具体命令见[运维手册](docs/运维与数据保护.md)。
+1. 登录你要用于平台管理的工作台账户。首次启动会在数据库旁生成一次性初始化码，默认路径为 `.data/tikflowso.admin-setup.txt`。在后台输入后绑定当前账户，初始化码随即失效。其他工作区的所有者仍使用原有工作区权限。保存验证器密钥和八个一次性恢复码。1.3.1 的已有管理员、丢失验证器的管理员，可在核实身份后由宿主机执行 `manage.py recover-admin`。新管理员在独立运营网址登录后生成交接凭证。具体命令见[运维手册](docs/运维与数据保护.md)。
 2. 在「供应商配置」选择已开通的平台，填写 key 并保存。可分别保存五家的 key，也可只填一家。点击「同步模型」获取该账号可见的最新目录，或点击「同步全部目录」分别刷新五家。目录支持选择视觉模型，也可手填模型 ID 或火山推理接入点。输入类型不明确的模型会标记为待测。
 3. 保存模型后点「测试连接」，后台会发送一张英文样图，核对模型识别出的标题。再点「一键样例验收」，逐项查看英文图翻中文、中文图翻英文、空白图、四秒双镜头视频的结果。在「运行记录」可以重看失败原因和下载 JSON 报告。推理使用该标签页的账号和模型，按供应商规则计费。
 4. 验收通过后，勾选「将此平台用于工作台视觉任务」并保存，即时切换线上图片和视频工具。需要文本生成时再勾选「同时用于数据问答与文本创作」；问答会向该平台提交问题和相关查询结果。默认可以使用本地数据库问答和创作模板。
@@ -238,7 +248,7 @@ node qa/browser_acceptance.cjs
 python3 qa/load_acceptance.py --seconds 30
 python3 deploy.py backup --home /部署实例
 python3 manage.py verify-deployment --dir /备份目录 --restore-key /部署实例/recovery/private.pem
-python3 deploy.py restore /备份目录 --restore-key /部署实例/recovery/private.pem --home /独立恢复实例 --port 8766
+python3 deploy.py restore /备份目录 --restore-key /部署实例/recovery/private.pem --home /独立恢复实例 --port 8775
 ```
 
 新备份目录只含经过认证加密的 `snapshot.cms`。解密校验核对配置文件哈希、SQLite 完整性及外键。请将原实例的恢复私钥和注销登记簿分别备份到受控位置。恢复至另一个目录后，核对授权来源、账户和财务合计，再切换流量。从旧版升级的管理员需要重新绑定验证器。

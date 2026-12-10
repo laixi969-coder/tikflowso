@@ -93,7 +93,6 @@ const names = {
   api: "开放 API",
   plans: "套餐与额度",
   account: "账户设置",
-  admin: "管理员后台",
   resources: "使用指南",
   agent: "数据助手",
   search: "搜索结果",
@@ -360,11 +359,7 @@ async function identity() {
   try {
     u = await api("me");
   } catch {}
-  const adminLink=document.querySelector('#navigation [data-nav="admin"]');
-  if(u.platform_admin&&!adminLink){
-    $("#navigation").insertAdjacentHTML("beforeend",'<a href="#admin" class="nav-item" data-nav="admin">'+icon("account",17)+'<span>管理员后台</span></a>');
-    if(current)markActive(current.view,current.params);
-  }else if(!u.platform_admin&&adminLink)adminLink.remove();
+
   $("#identity").toggleAttribute("data-guest", Boolean(u.guest));
   $("#identity").innerHTML =
     '<span class="avatar">' +
@@ -397,7 +392,7 @@ function heading(view) {
     trends: "从话题、音乐和关键词中发现热门内容。",
     inspiration: "选一个想拍的商品，看看第一句怎么说、镜头怎么拍。",
   };
-  const usesScope = !["account", "admin", "favorites", "monitor", "api", "resources", "plans"].includes(view);
+  const usesScope = !["account", "favorites", "monitor", "api", "resources", "plans"].includes(view);
   return (
     '<div class="page-heading"><div>' + (usesScope ? '<div class="eyebrow"><i></i>' +
     esc(
@@ -1643,7 +1638,6 @@ async function render() {
         "monitor",
         "favorites",
         "account",
-        "admin",
         "api",
         "resources",
         "plans",
@@ -1984,7 +1978,7 @@ window.matchMedia("(max-width:600px)").addEventListener("change", () => {
 window.addEventListener("tikflowso:locale", async () => {
   syncNavigation();
   if(meta.date)resourceLinks();
-  const liveForms = ["tools","creative","agent","monitor","favorites","account","admin","api","resources"];
+  const liveForms = ["tools","creative","agent","monitor","favorites","account","api","resources"];
   if (!current || !meta.date) return;
   if (liveForms.includes(current.view)) {
     // Keep active file uploads, unsent inputs, and edited media mounted.

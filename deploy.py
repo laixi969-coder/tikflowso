@@ -16,6 +16,7 @@ from uuid import uuid4
 from datetime import datetime, timezone
 
 import manage
+import surface_release
 import backup_vault
 
 ROOT = Path(__file__).resolve().parent
@@ -38,6 +39,11 @@ def verify_candidate(image):
             copy=target/test.name
             shutil.copyfile(test,copy)
             copy.chmod(0o444)
+        modules=target/"backoffice"
+        modules.mkdir(mode=0o755)
+        shutil.copyfile(ROOT/"backoffice/profit_report.py",modules/"profit_report.py")
+        (modules/"profit_report.py").chmod(0o444)
+        modules.chmod(0o755)
         target.chmod(0o755)
         docker("run","--rm","--network","none","--read-only","--tmpfs","/tmp:rw,nosuid,nodev,size=384m",
                "--mount","type=bind,src="+str(target)+",dst=/checks,readonly",
@@ -90,9 +96,19 @@ def deploy(args, home):
         raise ValueError("端口须为 1 到 65535")
     project = "tikflowso-" + hashlib.sha256(os.fsencode(home)).hexdigest()[:16]
     image = project + ":current"
-    env = dict(os.environ, TF_PORT=str(port), TF_DATA=str(data), TF_IMAGE=image,
+    env = dict(os.environ, COMPOSE_REMOVE_ORPHANS="false", COMPOSE_IGNORE_ORPHANS="true", TF_PORT=str(port), TF_DATA=str(data), TF_IMAGE=image,
                TF_UID=str(os.getuid()), TF_GID=str(os.getgid()))
 
+    config,key_file=surface_release.config(home,args,port)
+    env.update(TF_OPS_KEY=key_file,TF_PRODUCT_DIR=str(home/"product"))
+    if args.action in ("product-release","product-rollback","admin-release","admin-rollback"):
+        if not (data/DATABASE).is_file() or not (home/"product/active.json").is_file():
+            raise ValueError("请先安装或升级支持分开发布的核心版本")
+        if args.action.startswith("product-"):
+            print("产品版本",surface_release.product(home,ROOT,args.action.endswith("rollback"),port=port))
+        else:
+            surface_release.operations(home,ROOT,project,env,config,docker,args.action.endswith("rollback"))
+        return
     def compose(*command, capture=False):
         return docker("compose", "--env-file", "/dev/null", "-f", str(ROOT / "compose.yaml"),
                       "-p", project, *command, capture=capture, env=env)
@@ -125,7 +141,10 @@ def deploy(args, home):
         return bool(docker("ps","-q","--filter","name=^/"+replica_name+"$",capture=True).strip())
     if args.action == "stop":
         if active_replica(): docker("stop",replica_name)
-        compose("stop")
+        if (home/"operations.json").is_file():
+            ops_env={**env,"TF_OPS_IMAGE":project+"-ops:current","TF_OPS_PORT":str(config["port"]),"TF_OPS_URL":config["url"]}
+            docker("compose","-f",str(ROOT/"compose.ops.yaml"),"-p",project,"stop","operations",env=ops_env)
+        compose("stop","app")
         return
     if args.action == "backup":
         if not db.is_file():
@@ -151,8 +170,14 @@ def deploy(args, home):
     if getattr(args,"rollback_image",None):
         docker("image","tag",args.rollback_image,image)
     else:
-        compose("build", "app")
+        if args.core_image:
+            resolved=docker("image","inspect","--format","{{.Id}}",args.core_image,capture=True).strip()
+            docker("tag",resolved,image)
+        else:
+            compose("build","app")
         verify_candidate(image)
+    if not (home/"product/active.json").is_file():
+        surface_release.product(home,ROOT)
     if args.action == "restore":
         with backup_vault.unpack(args.bundle,args.restore_key or key) as clear:
             journal=args.erasure_journal or (Path(args.restore_key).parent/"erasures.sqlite3" if args.restore_key else home/"recovery/erasures.sqlite3")
@@ -209,7 +234,9 @@ def deploy(args, home):
     pending_port = port_file.with_suffix(".tmp")
     pending_port.write_text(str(port) + "\n")
     os.replace(pending_port, port_file)
-    print(f"管理入口 http://127.0.0.1:{port}/#admin\n持久目录 {data}", flush=True)
+    print(f"产品入口 http://127.0.0.1:{port}/\n持久目录 {data}", flush=True)
+    if args.action=="up" or (not (home/"operations.json").is_file() and not getattr(args,"rollback_image",None)):
+        surface_release.operations(home,ROOT,project,env,config,docker)
     token = data / "tikflowso.admin-setup.txt"
     if token.exists():
         print(f"首次绑定码保存在 {token}")
@@ -217,7 +244,7 @@ def deploy(args, home):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", nargs="?", default="up", choices=("up", "upgrade", "backup", "encrypt-backups", "restore", "rollback", "stop"))
+    parser.add_argument("action", nargs="?", default="up", choices=("up", "upgrade", "backup", "encrypt-backups", "restore", "rollback", "stop", "admin-release", "admin-rollback", "product-release", "product-rollback"))
     parser.add_argument("bundle", type=Path, nargs="?", help="restore 的备份目录")
     parser.add_argument("--home", type=Path, default=Path.home()/".local/share/tikflowso", help="持久实例目录")
     parser.add_argument("--port", type=int, help="回环监听端口，默认沿用已保存端口或 8765")
@@ -225,6 +252,9 @@ def main():
     parser.add_argument("--backup-dir",type=Path,help="已挂载的独立备份目录，设置后沿用")
     parser.add_argument("--erasure-journal",type=Path,help="原实例的注销登记簿，恢复上线前重放")
     parser.add_argument("--restore-key",type=Path,help="原实例 recovery/private.pem")
+    parser.add_argument("--core-image",help="发布本机已有的核心镜像，切换前运行同一套候选回归")
+    parser.add_argument("--admin-port",type=int,help="独立后台回环端口，默认产品端口加一")
+    parser.add_argument("--admin-url",help="运营后台独立 origin")
     parser.add_argument("--public-url", help="外部站点 origin，供 HTTPS 代理和回调使用")
     args = parser.parse_args()
     if (args.action == "restore") != bool(args.bundle):

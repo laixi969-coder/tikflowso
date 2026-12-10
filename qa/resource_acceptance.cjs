@@ -1,3 +1,4 @@
+const opsSession=require('./ops_session.cjs');
 // Isolated browser acceptance for reports, help, editorial resources and local support.
 const assert=require('node:assert/strict');
 const fs=require('node:fs');
@@ -12,7 +13,7 @@ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'tikflowso-resources-'));
 const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith('TIKFLOWSO_')&&!k.startsWith('STRIPE_')));
 env.TIKFLOWSO_ENV_FILE=path.join(dir,'isolated.env');
 const db=path.join(dir,'qa.db');
-const service=spawn('python3',['server.py','--db',db,'--port','0'],{cwd:root,env,stdio:['ignore','pipe','inherit']});
+const service=spawn('python3',['qa/split_stack.py','--db',db,'--port','0'],{cwd:root,env,stdio:['ignore','pipe','inherit']});
 
 async function main(){
   const output=createInterface({input:service.stdout});
@@ -75,14 +76,13 @@ async function main(){
     const caseId=new URLSearchParams(new URL(customer.url()).hash.split('?')[1]).get('ticket');
     const customerTicket=customer.url();
     assert.match(caseId,/^\d+$/);
-    assert.equal((await customer.request.get(base+'/api/admin/support')).status(),403);
+    assert.equal((await customer.request.get(base+'/api/admin/support')).status(),404);
     await goto(operator,'partners');await register(operator,'operator@test.invalid');
     assert.equal((await operator.request.get(base+'/api/support?id='+caseId)).status(),404);
     assert.equal((await operator.request.post(base+'/api/support',{data:{id:caseId,message:'unrelated',nonce:'unrelated_nonce_001'}})).status(),404);
-    const claim=await operator.request.post(base+'/api/admin/claim',{data:{code:fs.readFileSync(path.join(dir,'qa.admin-setup.txt'),'utf8').trim()}});
-    assert.equal(claim.status(),200);
-    await operator.goto(base+'/#admin');await operator.locator('[data-support-inbox]').click();
-    const inbox=operator.locator('tf-resource-center');
+    const ops=await opsSession.enroll(operator,db,{email:'operator@test.invalid',password:'resources-test-1234'});
+    await operator.goto(ops+'/#admin');await operator.locator('[data-support-inbox]').click();
+    const inbox=operator.locator('[data-customer-support]');
     await inbox.getByRole('link',{name:'#'+caseId+' · Data source inquiry'}).click();
     await inbox.getByText('How can I inspect the latest delivery?',{exact:true}).waitFor();
     const reply=inbox.locator('[data-support-form]');

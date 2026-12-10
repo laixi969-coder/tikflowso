@@ -1,3 +1,4 @@
+const opsSession=require('./ops_session.cjs');
 // Empty-key operator approval and rejection against an isolated local server.
 const assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {spawn}=require('node:child_process'),{once}=require('node:events'),{createInterface}=require('node:readline');
@@ -5,7 +6,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_CORE||'/opt/homebrew/lib/node_mo
 const root=path.resolve(__dirname,'..'),dir=fs.mkdtempSync(path.join(os.tmpdir(),'tikflowso-quota-'));
 const env=Object.fromEntries(Object.entries(process.env).filter(([k])=>!k.startsWith('TIKFLOWSO_')&&!k.startsWith('STRIPE_')));
 env.TIKFLOWSO_ENV_FILE=path.join(dir,'empty.env');env.DASHSCOPE_API_KEY='';
-const server=spawn('python3',['server.py','--port','0','--db',path.join(dir,'qa.db')],{cwd:root,env,stdio:['ignore','pipe','inherit']});
+const server=spawn('python3',['qa/split_stack.py','--port','0','--db',path.join(dir,'qa.db')],{cwd:root,env,stdio:['ignore','pipe','inherit']});
 async function main(){
   const lines=createInterface({input:server.stdout});const [ready]=await once(lines,'line');lines.close();
   const base=ready.trim().split(/\s+/).at(-1);
@@ -25,10 +26,9 @@ async function main(){
     };
     await submit(2,'Launch campaign');await submit(1,'Follow-up tracking');
     assert.equal(await owner.locator('[data-slot-added]').textContent(),'0');
-    assert.equal((await owner.request.post(base+'/api/admin/monitor-capacity',{data:{id:1,status:'approved'}})).status(),403);
-    await operator.goto(base+'/#admin');
-    await operator.locator('[name=code]').fill(fs.readFileSync(path.join(dir,'qa.admin-setup.txt'),'utf8').trim());
-    await operator.locator('.ca-gate button').click();
+    assert.equal((await owner.request.post(base+'/api/admin/monitor-capacity',{data:{id:1,status:'approved'}})).status(),404);
+    const ops=await opsSession.enroll(operator,path.join(dir,'qa.db'),{email:'operator@qa.test',password:'test-account-passphrase'});
+    await operator.goto(ops+'/#admin');
     await operator.locator('a[href*="capacity-review"]').click();
     const row1=operator.locator('[data-request-id="1"]'),row2=operator.locator('[data-request-id="2"]');
     await row1.locator('[value=approved]').click();await row1.getByText('已批准').waitFor();

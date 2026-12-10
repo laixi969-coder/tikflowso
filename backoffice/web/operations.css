@@ -1,0 +1,9 @@
+body{margin:0;min-width:0}
+.ops-header,#ops-main{width:min(1420px,95vw);margin:auto}
+.ops-header{display:flex;justify-content:space-between;align-items:center;padding:18px 0;border-bottom:1px solid var(--line)}
+.ops-header>a{color:inherit;font-size:20px;text-decoration:none;font-weight:650}
+#ops-main{padding:24px 0 60px}
+.ops-login{max-width:420px;margin:8vh auto;padding:24px}
+.ops-login label,.ops-login input{display:block;width:100%;margin:8px 0}
+.ops-login pre{white-space:pre-wrap;overflow-wrap:anywhere}
+[hidden]{display:none!important}
