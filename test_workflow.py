@@ -370,5 +370,37 @@ class WorkflowTests(unittest.TestCase):
         self.call(guest,"/api/favorites",{},headers={"Origin":"https://other.example"},expected=403)
         self.assertEqual(self.call(guest,"/api/me")["usage"]["generation"],1)
 
+    def test_research_cost_survives_fallback_and_attributes_only_one_delivered_answer(self):
+        user = self.client()
+        self.call(user,"/api/register",dict(name="Researcher",email="costs@fixture.invalid",password="fixture-pass-123"))
+        body = dict(text="哪个商品销量最高？",source="demo",task_key="a"*32)
+        attempts = []
+        def inference(*args):
+            ticket = server.model_spend.reserve("https://fixture.invalid",{"model":"research-test"},
+                     defaults=dict(context_tokens=100,max_output_tokens=10,input_usd_per_million=1,output_usd_per_million=2))
+            server.model_spend.settle(ticket,{"usage":{"prompt_tokens":4,"completion_tokens":3}})
+            attempts.append(1)
+            if len(attempts)<=2:
+                raise server.ws.RequestError(502,"无效回答")
+            return "已完成"
+        with patch.object(server.studio,"model_configured",return_value=True), \
+             patch.object(server.studio,"destination",return_value="fixture"), \
+             patch.object(server.model_spend,"policy",return_value={"history":True,"comments":True}), \
+             patch.object(server.studio,"infer",side_effect=inference):
+            first = self.call(user,"/api/assistant/ask",body)
+            self.assertTrue(first['cloud_failed'])
+            body['chat'] = first['chat']
+            self.assertTrue(self.call(user,"/api/assistant/ask",body)['cloud_failed'])
+            self.assertTrue(self.call(user,"/api/assistant/ask",body)['model_answer'])
+            self.call(user,"/api/assistant/ask",body,expected=409)
+        self.assertEqual(len(attempts),3)
+        with closing(server.connect()) as db:
+            month = db.execute("SELECT month FROM model_calls WHERE model='research-test'").fetchone()[0]
+            costs = server.admin_dashboard.output_costs(db,month)
+            row = next(r for r in costs['units'] if r['model']=='research-test')
+            self.assertEqual((row['outputs'],row['average'],row['pending']),(1,30,0))
+            self.assertEqual([(r['retry'],r['state'],r['metered']) for r in costs['attempts'] if r['model']=='research-test'],
+                             [(0,'failed',10),(1,'failed',10),(1,'succeeded',10)])
+
 
 if __name__=="__main__": unittest.main()

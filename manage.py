@@ -120,6 +120,8 @@ def main():
         cmd.add_argument("--db",type=Path,required=True)
         cmd.add_argument("--journal",type=Path,required=True)
         if name=="erase-user": cmd.add_argument("--email",required=True)
+    cash=s.add_parser("sync-customer-cash",help="从 Stripe 补齐已绑定客户的正式收款和退款")
+    cash.add_argument("--db",type=Path,required=True)
     reconcile=s.add_parser("reconcile-commissions")
     reconcile.add_argument("--db",type=Path,required=True)
     reconcile.add_argument("--since",required=True,help="UTC YYYY-MM-DD")
@@ -188,6 +190,23 @@ def main():
             if args.action=="erase-user": privacy.request(db,args.email,args.journal)
             else: privacy.replay(db,args.journal)
         print("注销记录已处理")
+        return
+    if args.action=="sync-customer-cash":
+        import billing
+        import profit_stripe
+        from workspace import RequestError
+        with closing(sqlite3.connect(args.db.resolve().as_uri()+"?mode=rw",uri=True,timeout=15)) as db:
+            db.row_factory=sqlite3.Row
+            customers=db.execute("SELECT user_id FROM billing_customers WHERE customer_id IS NOT NULL ORDER BY user_id").fetchall()
+            failed=[]
+            count=0
+            for (owner,) in customers:
+                try:
+                    count+=profit_stripe.history(db,owner,billing._stripe)["entries"]
+                except (ValueError,KeyError,RequestError) as exc:
+                    failed.append({"owner":owner,"reason":str(exc)})
+            print(json.dumps({"customers":len(customers),"entries":count,"failed":failed},ensure_ascii=False))
+            if failed: raise SystemExit(1)
         return
     if args.action=="reconcile-commissions":
         import reconciliation

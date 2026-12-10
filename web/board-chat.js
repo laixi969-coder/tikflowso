@@ -1,8 +1,9 @@
+import {researchSender} from './research-request.js';
 let conversation;
 
 function currentChat(scope) {
   const key = JSON.stringify([scope.source, scope.market, scope.date, scope.days]);
-  if (conversation?.key !== key) conversation = {key, chat:null, answer:null, question:"", error:"", busy:false};
+  if (conversation?.key !== key) conversation = {key, chat:null, answer:null, question:"", error:"", busy:false, submit:researchSender()};
   return conversation;
 }
 
@@ -30,14 +31,15 @@ export async function askOnBoard(form, scope, helpers) {
   };
   refresh();
   try {
-    const answer=await helpers.api("assistant/ask", {...scope, chat:state.chat, text:question, locale:document.documentElement.lang}, true);
+    const answer=await state.submit({...scope, chat:state.chat, text:question, locale:document.documentElement.lang},
+      body=>helpers.api("assistant/ask", body, true));
     Object.assign(state,{answer,chat:answer.chat,question});
   } catch (e) {
     state.error=e.message;
   } finally {
     state.busy=false;
     refresh();
-    if (state.error && conversation===state) {
+    if ((state.error || state.answer?.cloud_failed) && conversation===state) {
       const field=document.querySelector("#board-question input");
       if (field) field.value=question;
     }

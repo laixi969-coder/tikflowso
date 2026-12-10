@@ -205,7 +205,7 @@ def require(role):
     return cfg
 
 
-def invoke(cfg, path, body=None, *, role, timeout=120, form=None):
+def invoke(cfg, path, body=None, *, role, timeout=120, form=None, deferred=None):
     url = cfg['base'] + '/' + path.lstrip('/')
     key = key_for(cfg)
     cost = model_spend.managed_reservation(cfg, url, body, role) if body is not None else None
@@ -219,6 +219,8 @@ def invoke(cfg, path, body=None, *, role, timeout=120, form=None):
         if not isinstance(reply, dict):
             raise ValueError('模型返回了无效结果')
         model_spend.settle(cost, reply)
+        if cost is not None and deferred is not None:
+            deferred.update(model_spend.deferred_terms(cost))
         return reply
     except urllib.error.HTTPError as exc:
         exc.close()

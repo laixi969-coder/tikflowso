@@ -29,6 +29,10 @@ from urllib.parse import parse_qs, quote, unquote, urlsplit
 
 import analytics
 import account_security
+import admin_dashboard
+import customer_operations
+import profit_ledger
+import profit_stripe
 import assistant_chats
 import billing
 import backup_vault
@@ -82,6 +86,9 @@ def initialize():
         research_usage.init(db)
         research_decisions.init(db)
         ws.init(db)
+        # The exclusive server lock guarantees that these attempts have no surviving worker.
+        db.execute("""UPDATE cost_attempts SET state='failed',finished_month=strftime('%Y-%m','now')
+                      WHERE state='running'""")
         remake_store.init(db)
         assistant_chats.init(db)
         support_cases.init(db)
@@ -91,7 +98,21 @@ def initialize():
         stream.init(db)
         billing.init(db)
         partnerships.init(db)
+        # Referral attribution is written only in a successful signup transaction.
+        db.execute("""UPDATE users SET registered_day=(SELECT date(r.registered,'unixepoch')
+                   FROM partner_referrals r WHERE r.buyer=users.id)
+                   WHERE email IS NOT NULL AND registered_day IS NULL AND id IN (SELECT buyer FROM partner_referrals)""")
         db.execute("PRAGMA user_version=1")
+
+
+def research_output_key(user,path,data):
+    key = data.get("task_key", uuid.uuid4().hex)
+    if not isinstance(key,str) or not re.fullmatch(r"[a-f0-9]{32}", key):
+        raise ValueError("研究任务编号无效")
+    # The first answer may create a chat even when the cloud fails and a local answer is saved.
+    # Bind the opaque retry key to the same actor, workspace and brief without storing its text.
+    brief = {k:v for k,v in data.items() if k not in ("chat","task_key")}
+    return ws.digest(json.dumps([user["id"],ws.workspace(user),path,key,brief],sort_keys=True))
 
 
 def body_json(raw, *, precise=False):
@@ -283,6 +304,25 @@ class Handler(BaseHTTPRequestHandler):
                         db.commit()
                         return self.reply(200,result)
                     platform_admin.require(db,user)
+                    if action=="dashboard" and self.command=="GET":
+                        return self.reply(200,admin_dashboard.report(db,params.get("month"),params.get("rank_by","metered")))
+                    if action=="customers" and self.command=="GET":
+                        return self.reply(200,customer_operations.report(db,params))
+                    if action=="profit" and self.command=="GET":
+                        return self.reply(200,profit_ledger.report(db,params))
+                    if action=="profit-entry" and self.command=="POST":
+                        result=profit_ledger.save(db,user,data)
+                        db.commit()
+                        return self.reply(200,result)
+                    if action=="profit-sync" and self.command=="POST":
+                        owner=customer_operations.positive(data.get("owner"))
+                        profit_ledger.customer(db,profit_ledger.period(data.get("month")),owner)
+                        db.commit()
+                        return self.reply(200,profit_stripe.history(db,owner,billing._stripe))
+                    if action=="customer-followup" and self.command=="POST":
+                        result=customer_operations.save_followup(db,user,data)
+                        db.commit()
+                        return self.reply(200,result)
                     if action=="platforms":
                         db.commit()
                         with model_spend.scope(connect,ws.workspace(user)):
@@ -496,18 +536,29 @@ class Handler(BaseHTTPRequestHandler):
                 "SELECT * FROM imports WHERE owner=? ORDER BY batch DESC LIMIT 25",(owner,))]}
         raise LookupError("接口不存在")
 
-    def generate_with_quota(self,db,user,operation):
+    def generate_with_quota(self,db,user,operation,*,research_key=None):
         period=ws.quota_period("generation")
         ws.consume(db,user,"generation")
+        attempt = None
+        if research_key is not None:
+            db.execute("INSERT OR IGNORE INTO cost_outputs(id,kind,owner) VALUES(?,'research',?)", (research_key,ws.workspace(user)))
+            attempt = model_spend.begin_attempt(db,research_key,'answer')
         db.commit()
-        with model_spend.scope(connect,ws.workspace(user)) as spend:
-            try: return operation()
+        with model_spend.scope(connect,ws.workspace(user),attempt) as spend:
+            try:
+                result = operation()
+                if attempt is not None:
+                    model_spend.finish_attempt(db,attempt,success=not result.get("cloud_failed"),
+                                               delivered=result.get("model_answer",False))
+                    db.commit()  # The saved answer and the delivery must become visible together.
+                return result
             except Exception:
                 db.rollback()
+                model_spend.finish_attempt(db,attempt,success=False)
                 if not spend["sent"]:
                     db.execute("UPDATE usage SET amount=max(amount-1,0) WHERE uid=? AND feature='generation' AND period=?",
                                (ws.workspace(user),period))
-                    db.commit()
+                db.commit()
                 raise
 
     def write(self,db,user,path,data):
@@ -604,13 +655,17 @@ class Handler(BaseHTTPRequestHandler):
             ws.admin(user)
             return billing.portal(db,user)
         if path=="/api/assistant/ask":
-            if studio.model_configured(): ws.signed_in(user)
-            return self.generate_with_quota(db,user,lambda:assistant_chats.answer(db,user,data))
+            cloud = studio.model_configured()
+            if cloud: ws.signed_in(user)
+            return self.generate_with_quota(db,user,lambda:assistant_chats.answer(db,user,data),
+                                            research_key=research_output_key(user,path,data) if cloud else None)
         if path=="/api/generate":
             ws.check_source(db,user,str(data.get("source","demo")))
             # A remote inference may take seconds. Keep network I/O outside SQLite write locks.
-            if studio.model_configured() or (vision.configured() and data.get("tool")=="image_translate"): ws.signed_in(user)
-            return self.generate_with_quota(db,user,lambda:studio.generate(db,data,owner=ws.workspace(user)))
+            cloud = studio.model_configured()
+            if cloud or (vision.configured() and data.get("tool")=="image_translate"): ws.signed_in(user)
+            key = research_output_key(user,path,data) if cloud and data.get("tool")=="agent" else None
+            return self.generate_with_quota(db,user,lambda:studio.generate(db,data,owner=ws.workspace(user)),research_key=key)
         if path=="/api/import":
             ws.admin(user)
             label=ws.ident(data.get("source"),32)

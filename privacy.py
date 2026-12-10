@@ -56,6 +56,14 @@ def erase(db, uid, email):
     remove("assistant_chats","uid=? OR owner=?",(uid,uid))
     remove("support_messages","uid=? OR ticket IN (SELECT id FROM support_cases WHERE uid=?)",(uid,uid))
     remove("support_cases","uid=?",one)
+    remove("customer_followups","owner=? OR actor=?",(uid,uid))
+    for table in ("profit_historical_plans","profit_reviews","profit_plan_months","profit_cash_sync"):
+        remove(table,"owner=?",one)
+    if has(db,"profit_entries"):
+        # Preserve anonymized amounts while removing staff-entered document references.
+        db.execute("""UPDATE profit_entries SET source='archived',reference=CAST(id AS TEXT),fx_reference=NULL
+                   WHERE owner=? AND source='manual'""",one)
+        db.execute("UPDATE profit_entries SET fx_reference=NULL WHERE owner=? AND fx_reference IS NOT NULL",one)
     remove("deliveries","aid IN (SELECT aid FROM alerts WHERE owner=?)",one)
     remove("readings","mid IN (SELECT mid FROM monitors WHERE owner=?)",one)
     remove("partner_files","id IN (SELECT id FROM partner_library WHERE owner=?)",one)

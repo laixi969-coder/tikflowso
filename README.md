@@ -132,7 +132,11 @@ python3 server.py
 
 **可选文本模型。** 本机数据库问答与文本模板继续独立工作。如需单独接入生成式文本服务，可配置 `TIKFLOWSO_MODEL_URL`（完整 Chat Completions 端点）、`TIKFLOWSO_MODEL` 和 `TIKFLOWSO_MODEL_KEY`。
 
-**支付和联盟**：设置 `STRIPE_SECRET_KEY`、`STRIPE_WEBHOOK_SECRET`、`STRIPE_PRICE_PRO`、`STRIPE_PRICE_TEAM`、`TIKFLOWSO_PUBLIC_URL`，并启用商户的 Stripe 客户门户。在 Stripe 给 `/api/billing/webhook` 配置 `checkout.session.completed`、`customer.subscription.*`、`invoice.paid`、`charge.succeeded`、`charge.refunded`、`refund.updated`、`charge.dispute.created`、`charge.dispute.updated` 和 `charge.dispute.closed`。佣金比例由 `TIKFLOWSO_AFFILIATE_BPS` 配置，按基点计算，默认 0；受邀用户同意绑定时锁定比例。价格由运营方的循环收费价格决定，收款与测试交易在不同环境核对。实际打款由运营方执行。
+**支付和联盟**：设置 `STRIPE_SECRET_KEY`、`STRIPE_WEBHOOK_SECRET`、`STRIPE_PRICE_PRO`、`STRIPE_PRICE_TEAM`、`TIKFLOWSO_PUBLIC_URL`，并启用商户的 Stripe 客户门户。在 Stripe 给 `/api/billing/webhook` 配置 `checkout.session.completed`、`customer.subscription.*`、`invoice.paid`、`charge.succeeded`、`charge.captured`、`charge.refunded`、`refund.created`、`refund.updated`、`refund.failed`、`charge.dispute.created`、`charge.dispute.updated` 和 `charge.dispute.closed`。佣金比例由 `TIKFLOWSO_AFFILIATE_BPS` 配置，按基点计算，默认 0；受邀用户同意绑定时锁定比例。价格由运营方的循环收费价格决定，收款与测试交易在不同环境核对。实际打款由运营方执行。
+
+**客户盈利分析**位于管理员后台，按 UTC 月份和月末套餐汇总。正式 Stripe 流水按绑定的客户工作区入账，退款按退款发生月核算。在客户明细中选择「同步 Stripe 历史收退款」可补齐旧流水，包括旧收款在后续月份的退款。部署升级后，可用 `python3 manage.py sync-customer-cash --db .data/tikflowso.sqlite3` 为全部已绑定客户补录，重复运行按交易编号去重。线下实收、退款和渲染、人工、外包等成本按凭证录入；录错的手工凭证可作废，原流水保留。外币优先采用支付平台实际美元结算额，其余按对账凭证补录美元金额。首次启用前的套餐可凭证补录。
+
+毛利按现金口径，用实收减退款、模型费用和直接交付成本。平台承担且未计入调用账的外部模型费用可凭证补录。模型费用包括已计量的失败与重试；预留单列。代收税费和支付手续费可按凭证单列扣减。套餐毛利率用套餐总毛利除以总净实收；净实收为零或负数时只显示毛利额。管理员可在核对当月凭证后确认结果。
 
 ### 部署后填写云端密钥
 

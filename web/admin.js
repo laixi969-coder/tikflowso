@@ -1,4 +1,7 @@
 import {localMessage} from './locale.js';
+import {dashboardView} from './admin-dashboard.js';
+import {mountProfit} from './profit.js';
+import {mountCustomerOperations} from './customer-operations.js';
 const e=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const statusText={running:'执行中',passed:'通过',failed:'失败',interrupted:'已中断',pending_key:'等待密钥'};
 const actions={sync:'同步模型',probe:'测试连接',acceptance:'一键样例验收'};
@@ -12,19 +15,46 @@ async function api(path,data){
 }
 const time=stamp=>stamp?new Date(stamp*1000).toLocaleString():'尚未同步';
 
-export async function renderAdmin(root){
+export async function renderAdmin(root, initialTab='dashboard'){
   const access=await api('access');
   if(!access.admin){
     const me=await (await fetch('/api/me')).json();
     root.innerHTML='<section class="panel ca-gate"><h2>平台管理员登录</h2>'+(me.guest?'<p>请先登录要用于管理此部署的账户。</p><a class="btn primary" href="#account">登录或注册</a>':access.initial_setup?
       '<form><label>首次绑定初始化码<input type="password" name="code" required autocomplete="off"></label><p>初始化码位于部署主机数据库旁的 <code>*.admin-setup.txt</code> 文件。</p><button class="btn primary">绑定当前账户</button><output role="status"></output></form>':'<p>当前账户没有平台管理权限。</p><a class="btn" href="#account">返回账户设置</a>')+'</section>';
     const form=root.querySelector('form');
-    if(form)form.onsubmit=async ev=>{ev.preventDefault();try{const result=await api('claim',{code:form.elements.code.value});await renderAdmin(root);const box=document.createElement('section');box.className='panel';const info=document.createElement('pre');info.textContent='请将密钥添加到验证器，并离线保存一次性恢复码。此处仅显示一次。\n'+result.enrollment.secret+'\n'+result.enrollment.recovery_codes.join('\n');const close=document.createElement('button');close.className='btn';close.textContent='已保存，关闭';close.onclick=()=>box.remove();box.append(info,close);root.prepend(box);}catch(err){form.querySelector('output').textContent=err.message;}};
+    if(form)form.onsubmit=async ev=>{ev.preventDefault();try{const result=await api('claim',{code:form.elements.code.value});await renderAdmin(root,'providers');const box=document.createElement('section');box.className='panel';const info=document.createElement('pre');info.textContent='请将密钥添加到验证器，并离线保存一次性恢复码。此处仅显示一次。\n'+result.enrollment.secret+'\n'+result.enrollment.recovery_codes.join('\n');const close=document.createElement('button');close.className='btn';close.textContent='已保存，关闭';close.onclick=()=>box.remove();box.append(info,close);root.prepend(box);}catch(err){form.querySelector('output').textContent=err.message;}};
     return;
   }
-  let config=await api('settings'), selected=config.providers.some(p=>p.name===config.active)?config.active:'bailian';
-  let tab='providers',prompt=config.prompts[0].name,records=(await api('jobs')).items,timer=0,weekly=null,ops=null;
-  let message='',busy=false,watchId=null;
+  let config, selected, prompt, records=[], timer=0, weekly=null, ops=null;
+  let tab=initialTab, message='',busy=false,watchId=null;
+  let dashboard=null, month='', rankBy='metered', rankGroup='models', outputKind='film', reportRequest=0;
+  async function loadSettings(){
+    if(config)return;
+    const [settings,jobs]=await Promise.all([api('settings'),api('jobs')]);
+    config=settings;
+    selected=config.providers.some(p=>p.name===config.active)?config.active:'bailian';
+    prompt=config.prompts[0].name;
+    records=jobs.items;
+    if(records.some(r=>r.status==='running'))timer=setTimeout(poll,1200);
+  }
+  async function loadDashboard(){
+    const request=++reportRequest;
+    const params=new URLSearchParams({rank_by:rankBy});
+    if(month)params.set('month',month);
+    dashboard=null;
+    message='';
+    draw();
+    try{
+      const report=await api('dashboard?'+params);
+      if(request!==reportRequest||tab!=='dashboard'||!root.isConnected)return;
+      dashboard=report;
+      month=report.month;
+    }catch(err){
+      if(request!==reportRequest||tab!=='dashboard'||!root.isConnected)return;
+      message=err.message;
+    }
+    draw();
+  }
   const provider=()=>config.providers.find(p=>p.name===selected);
   const stamp=()=>config.revision;
   function tell(text){message=text;const target=root.querySelector('[data-message]');if(target)target.textContent=text;}
@@ -54,7 +84,20 @@ export async function renderAdmin(root){
     if(box)box.innerHTML=history(tab==='history'?records:records.filter(r=>r.provider===selected).slice(0,5));
   }
   function draw(){
-    root.innerHTML='<div class="ca-tabs" aria-label="后台导航">'+'<a class="btn primary" href="#admin?section=models">模型平台与分享链接 API</a>'+Object.entries({providers:'预设视觉供应商',prompts:'提示词',history:'运行记录',weekly:'研究周报',operations:'运行与审计'}).map(([k,v])=>'<button class="btn" aria-pressed="'+(tab===k)+'" data-tab="'+k+'">'+v+'</button>').join('')+'<a class="btn" href="#tools?tool=capacity-review">监控额度审批</a><a class="btn" data-support-inbox href="#resources?section=support-inbox">'+localMessage('支持工单')+'</a></div><output class="ca-message" data-message role="status">'+e(message)+'</output>'+(tab==='providers'?providers():tab==='prompts'?prompts():tab==='weekly'?weeklyReport():tab==='operations'?operationsView():'<section class="panel ca-editor"><h2>运行记录</h2><div data-jobs></div></section>');
+    const tabs={dashboard:'运营总览',customers:'客户运营',profit:'客户盈利分析',providers:'预设视觉供应商',prompts:'提示词',history:'运行记录',weekly:'研究周报',operations:'运行与审计'};
+    const nav='<nav class="ca-tabs ad-nav" aria-label="后台导航">'+Object.entries(tabs).map(([k,v])=>
+      '<button class="btn" aria-pressed="'+(tab===k)+'" data-tab="'+k+'">'+v+'</button>').join('')+
+      '<a class="btn" href="#admin?section=models">模型平台与分享链接 API</a><a class="btn" href="#tools?tool=capacity-review">监控额度审批</a><a class="btn" data-support-inbox href="#resources?section=support-inbox">支持工单</a></nav>';
+    let view;
+    if(tab==='dashboard'){
+      view=dashboard?dashboardView(dashboard,rankGroup,e,outputKind):message?'<button class="btn" data-tab="dashboard" data-ui-label>重试</button>':'<div class="loading">正在读取数据…</div>';
+    }else if(tab==='customers'||tab==='profit')view='<div data-customer-operations></div>';
+    else if(tab==='providers')view=providers();
+    else if(tab==='prompts')view=prompts();
+    else if(tab==='weekly')view=weeklyReport();
+    else if(tab==='operations')view=operationsView();
+    else view='<section class="panel ca-editor"><h2>运行记录</h2><div data-jobs></div></section>';
+    root.innerHTML=nav+'<output class="ca-message" data-message role="status">'+e(message)+'</output>'+view;
     showJobs();
   }
   function operationsView(){
@@ -94,12 +137,42 @@ export async function renderAdmin(root){
   }
   root.onclick=event=>{
     const btn=event.target.closest('button');if(!btn)return;
+    if(btn.dataset.tab==='customers'||btn.dataset.tab==='profit'||btn.dataset.costCustomer||btn.dataset.profitCustomer){
+      if(busy)return;
+      tab=btn.dataset.tab||(btn.dataset.profitCustomer?'profit':'customers');message='';draw();
+      const mount=tab==='profit'?mountProfit:mountCustomerOperations;
+      mount(root.querySelector('[data-customer-operations]'),api,e,month,value=>{month=value;},btn.dataset.profitCustomer||btn.dataset.costCustomer);
+      return;
+    }
+    if(btn.dataset.tab==='dashboard'||btn.dataset.period){
+      if(busy)return;
+      tab='dashboard';
+      if(btn.dataset.period)month=btn.dataset.period;
+      loadDashboard();return;
+    }
+    if(btn.dataset.outputKind && dashboard){
+      outputKind=btn.dataset.outputKind;
+      draw();
+      root.querySelector('[data-output-kind="'+outputKind+'"]').focus();
+      return;
+    }
+    if(btn.dataset.group && dashboard){
+      rankGroup=btn.dataset.group;
+      draw();
+      root.querySelector('[data-group="'+rankGroup+'"]').focus();
+      return;
+    }
     if(btn.dataset.tab==='operations'||btn.dataset.retryKind){
       perform(async()=>{if(btn.dataset.retryKind)await api('retry',btn.dataset.retryKind==='billing'?{event:btn.dataset.retryId}:btn.dataset.retryKind==='export'?{job:Number(btn.dataset.retryId)}:{aid:Number(btn.dataset.retryId),channel:btn.dataset.channel});
         ops=await api('operations');tab='operations';draw();});return;
     }
     if(btn.dataset.tab==='weekly'){perform(async()=>{weekly=await api('weekly');tab='weekly';message='';draw();});return;}
-    if(btn.dataset.tab||btn.dataset.provider){if(busy)return;message='';if(btn.dataset.tab)tab=btn.dataset.tab;else selected=btn.dataset.provider;draw();return;}
+    if(btn.dataset.tab){perform(async()=>{
+      await loadSettings();
+      if(btn.dataset.tab==='history')records=(await api('jobs')).items;
+      tab=btn.dataset.tab;message='';draw();
+    });return;}
+    if(btn.dataset.provider){if(busy)return;selected=btn.dataset.provider;message='';draw();return;}
     if(btn.dataset.report){
       const row=records.find(r=>r.id===Number(btn.dataset.report));if(!row)return;
       const url=URL.createObjectURL(new Blob([JSON.stringify(row,null,2)],{type:'application/json'}));
@@ -125,6 +198,11 @@ export async function renderAdmin(root){
     });
   };
   root.onchange=ev=>{
+    if(ev.target.name==='dashboard_month'){
+      if(!ev.target.reportValidity())return;
+      month=ev.target.value;loadDashboard();return;
+    }
+    if(ev.target.name==='rank_by'){rankBy=ev.target.value;loadDashboard();return;}
     if(ev.target.name==='activate')root.querySelector('[name=text]').disabled=!ev.target.checked;
     if(ev.target.name==='catalog'&&ev.target.value)root.querySelector('[name=model]').value=ev.target.value;
     if(ev.target.name==='task'){prompt=ev.target.value;message='';draw();}
@@ -133,7 +211,7 @@ export async function renderAdmin(root){
     ev.preventDefault();const f=ev.target;
     perform(async()=>{
       if(f.hasAttribute('data-weekly')){
-        weekly=await api('weekly?'+new URLSearchParams({date:f.elements.date.value}));draw();
+        weekly=await api('weekly?'+new URLSearchParams({date:f.elements.date.value}));draw();return;
       }else if(f.hasAttribute('data-config')){
         await api('provider',{provider:selected,revision:stamp(),model:f.elements.model.value,key:f.elements.key.value,activate:f.elements.activate.checked,use_for_text:f.elements.text.checked});
         f.elements.key.value='';message='配置已保存并生效。';
@@ -141,6 +219,6 @@ export async function renderAdmin(root){
       config=await api('settings');draw();
     });
   };
-  draw();
-  if(records.some(r=>r.status==='running'))timer=setTimeout(poll,1200);
+  if(tab==='dashboard')await loadDashboard();
+  else {await loadSettings();draw();}
 }

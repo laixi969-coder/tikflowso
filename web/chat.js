@@ -1,3 +1,4 @@
+import {researchSender} from './research-request.js';
 let chatListeners;
 const copy={
   title:['数据助手','Data assistant'],history:['历史对话','Chat history'],fresh:['新对话','New chat'],remove:['删除对话','Delete chat'],askRemove:['永久删除所选对话？','Permanently delete this chat?'],
@@ -27,6 +28,7 @@ export async function renderChat(root,c,{get,form,panel,esc,scopeFor,mountForm,s
     const css=document.createElement('link');css.id='chat-styles';css.rel='stylesheet';css.href='/chat.css';document.head.append(css);
   }
   let active='',category='',loaded=[],version=0;
+  let submitResearch=researchSender();
   const edits=new Map();
   root.innerHTML=panel(label('title'),
     '<div class="tf-inline"><label>'+label('history')+' <select data-history><option value="">'+esc(word('fresh'))+'</option></select></label><button type="button" class="btn" data-new>'+label('fresh')+'</button><button type="button" class="btn" data-remove-chat>'+label('remove')+'</button></div>'+ 
@@ -103,6 +105,7 @@ export async function renderChat(root,c,{get,form,panel,esc,scopeFor,mountForm,s
   };
   root.querySelector('[data-clear-skill]').onclick=()=>{if(!send.disabled){selectSkill('');input.focus();}};
   async function switchChat(){
+    submitResearch=researchSender();
     const token=++version;
     loaded=[];edits.clear();selectSkill('');renderTurns();input.value='';show(output,'');send.disabled=!!select.value;
     if(!select.value)return;
@@ -122,9 +125,12 @@ export async function renderChat(root,c,{get,form,panel,esc,scopeFor,mountForm,s
     select.disabled=newChat.disabled=true;
     try{
       const params=active?{skill:active,focus:d.focus,...(active==='interest'?{comments:d.comments}:{})}:{};
-      const a=await get('assistant/ask',{...scopeFor(c),...params,text:d.text,locale:document.documentElement.lang,chat:select.value||null});
+      const a=await submitResearch({...scopeFor(c),...params,text:d.text,locale:document.documentElement.lang,chat:select.value||null},
+        body=>get('assistant/ask',body));
       if(!select.value){select.add(new Option(d.text.trim().slice(0,80),a.chat),1);select.value=String(a.chat);}
-      loaded.push({...a,question:d.text});selectSkill('');renderTurns();input.value='';show(out,a.mode);
+      loaded.push({...a,question:d.text});
+      if(!a.cloud_failed){selectSkill('');input.value='';}
+      renderTurns();show(out,a.mode);
     }finally{select.disabled=newChat.disabled=false;}
   });
   const requested=String(c.params?.chat||'');

@@ -113,6 +113,8 @@ def create(conn, user, args, upload=None):
     capacity(conn,project,len(upload or b''))
     conn.execute('INSERT INTO video_remakes VALUES (?,?,?,?,?,?,?,?,?)',
                  (ident,project,title,mode,'source',0,dumps(data),None,now()))
+    if mode == 'live':
+        conn.execute("INSERT INTO cost_outputs(id,kind,owner) VALUES(?,'film',?)", (ident,project))
     if upload is not None:
         save_blob(conn,ident,'upload',upload)
     enqueue(conn,user,ident,'analyze',{'revision':0})
@@ -143,6 +145,8 @@ def variant(user, project, ident, args):
         data.update(variant_root=root, variant_of=ident, variant_title=base, variant_number=version)
         c.execute('INSERT INTO video_remakes VALUES (?,?,?,?,?,?,?,?,?)',
                   (variant_id,project,base[:125]+f' · 版本 {version}',row['mode'],'board',0,dumps(data),None,now()))
+        if row['mode'] == 'live':
+            c.execute("INSERT INTO cost_outputs(id,kind,owner) VALUES(?,'film',?)", (variant_id,project))
         c.execute("INSERT INTO remake_media SELECT ?,slot,bytes FROM remake_media WHERE remake_id=? AND "
                   "(slot IN ('original','garment') OR slot GLOB 'frame-[0-9]*' OR slot GLOB 'board-[0-9]*' "
                   "OR slot GLOB 'motion-[0-9]*' OR slot GLOB 'plate-[0-9]*')", (variant_id, ident))
@@ -575,6 +579,7 @@ def run(task, payload):
             c.execute('DELETE FROM remake_segments WHERE remake_id=?', (ident,))
         c.execute("UPDATE remake_jobs SET state='SUCCEEDED',model=?,updated_at=? WHERE id=?", (model,now(),task['id']))
         capacity(c, project)
+        model_spend.finish_attempt(c, task['attempt'], success=True, delivered=kind == 'render')
 
 
 def prompt_pack(project, ident):
@@ -598,13 +603,14 @@ def run_one(connect):
         if not row:
             return False
         task = dict(row)
+        task['attempt'] = model_spend.begin_attempt(conn,task['work'],task['kind'])
         conn.execute("UPDATE remake_jobs SET state='PROCESSING',updated_at=? WHERE id=?", (now(),task['id']))
         conn.commit()
         try:
             actor = ws.get_user(conn,task['user_id'])
             if not actor or ws.workspace(actor) != task['project_id']:
                 raise ValueError('任务提交者已离开此工作区')
-            with platforms.scope(conn,actor['id']), control_settings.pin(), model_spend.scope(connect,task['project_id']):
+            with platforms.scope(conn,actor['id']), control_settings.pin(), model_spend.scope(connect,task['project_id'],task['attempt']):
                 run(task,json.loads(task['payload']))
         except Exception as exc:
             expected = isinstance(exc,(ValueError,ws.RequestError,OSError))
@@ -614,6 +620,7 @@ def run_one(connect):
             conn.execute('BEGIN IMMEDIATE')
             if conn.execute("UPDATE remake_jobs SET state='FAILED',error=?,updated_at=? WHERE id=? AND state='PROCESSING'",
                             (message,now(),task['id'])).rowcount:
+                model_spend.finish_attempt(conn, task['attempt'], success=False)
                 conn.execute("UPDATE usage SET amount=max(0,amount-1) WHERE uid=? AND period=? AND feature='generation'",
                              (task['project_id'],task['period']))
     return True

@@ -8,6 +8,8 @@ import secrets
 import time
 from urllib import error, parse, request
 import partnerships
+import profit_ledger
+import profit_stripe
 
 
 class BillingError(ValueError):
@@ -17,6 +19,7 @@ class BillingError(ValueError):
 
 
 def init(db):
+    profit_ledger.init(db)
     db.execute("""CREATE TABLE IF NOT EXISTS webhook_inbox(
         event TEXT PRIMARY KEY,kind TEXT NOT NULL,state TEXT NOT NULL,tries INTEGER NOT NULL DEFAULT 0,
         due INTEGER NOT NULL,error_type TEXT,received INTEGER NOT NULL)""")
@@ -261,8 +264,13 @@ def apply_event(db,event):
     event_id,kind,obj=event["id"],event["type"],event["data"]["object"]
     if kind in ("charge.dispute.created","charge.dispute.updated","charge.dispute.closed"):
         return partnerships.settlement.receive_event(db,event)
+    cash_entries = profit_stripe.event(db,event,_stripe) if kind in profit_stripe.EVENTS else 0
     if kind in partnerships.FINANCIAL_EVENTS:
-        return partnerships.financial_event(db, event, _stripe, set(_prices().values()))
+        result = partnerships.financial_event(db, event, _stripe, set(_prices().values()))
+        if not cash_entries or not result.get("ignored"):
+            return result
+    if cash_entries:
+        return {"received":True,"cash_entries":cash_entries}
     if not (kind.startswith("customer.subscription.") or kind == "checkout.session.completed"):
         return {"ignored": True}
     existing = db.execute("SELECT 1 FROM billing_events WHERE event_id=?", (event_id,)).fetchone()

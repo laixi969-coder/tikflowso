@@ -90,6 +90,15 @@ def init(db):
     CREATE TABLE IF NOT EXISTS api_minutes (
       owner INTEGER PRIMARY KEY, minute INTEGER NOT NULL, calls INTEGER NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS customer_tracking (
+      id INTEGER PRIMARY KEY CHECK(id=1), since TEXT NOT NULL
+    );
+    INSERT OR IGNORE INTO customer_tracking VALUES(1,date('now'));
+    CREATE TABLE IF NOT EXISTS customer_followups (
+      owner INTEGER NOT NULL REFERENCES users(id), month TEXT NOT NULL,
+      handled INTEGER NOT NULL, note TEXT NOT NULL, actor INTEGER NOT NULL REFERENCES users(id),
+      updated INTEGER NOT NULL, revision INTEGER NOT NULL, PRIMARY KEY(owner,month)
+    );
     """)
     import model_spend
     model_spend.init(db)
@@ -97,7 +106,7 @@ def init(db):
     recycle.init(db)
     account_security.init(db)
     monitor_capacity.init(db)
-    for table,columns in {"monitors":{"capacity_ended":"INTEGER"},"favorites":{"date":"TEXT","days":"INTEGER"},
+    for table,columns in {"users":{"registered_day":"TEXT"},"monitors":{"capacity_ended":"INTEGER"},"favorites":{"date":"TEXT","days":"INTEGER"},
                           "imports":{"status":"TEXT DEFAULT 'ok'","error":"TEXT","latest_date":"TEXT"}}.items():
         existing={r[1] for r in db.execute(f"PRAGMA table_info({table})")}
         for name,definition in columns.items():
@@ -172,7 +181,7 @@ def authenticate(db, action, data, user):
         salt = secrets.token_hex(16)
         name = ident(data.get("name") or email.split("@")[0], 60)
         try:
-            updated = db.execute("UPDATE users SET email=?,name=?,password=? WHERE id=? AND email IS NULL",
+            updated = db.execute("UPDATE users SET email=?,name=?,password=?,registered_day=date('now') WHERE id=? AND email IS NULL",
                                  (email, name, salt+"."+derive(password, salt), user["id"]))
         except sqlite3.IntegrityError as exc:
             raise RequestError(409, "邮箱已被注册") from exc

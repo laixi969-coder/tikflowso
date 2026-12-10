@@ -7,6 +7,7 @@ import time
 import uuid
 import urllib.error
 
+import model_spend
 import vision
 import workspace as ws
 from . import motion as remake_motion, network, platforms
@@ -155,13 +156,15 @@ def video_content(shot, approved_frame, actor, sound, scene_plate=None, motion=N
 
 def start_video(content, seconds, sound):
     cfg = platforms.require('video')
+    billing = {}
     reply = platforms.invoke(cfg,'contents/generations/tasks',{'model':cfg['model'], 'content':content,
         'duration':max(4,math.ceil(seconds)), 'ratio':'9:16', 'resolution':'720p','generate_audio':sound != 'silent',
-        'watermark':True},role='video')
+        'watermark':True},role='video',deferred=billing)
     ident = reply.get('id')
     if not isinstance(ident,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,160}',ident):
         raise ValueError('视频服务没有返回有效任务编号')
-    return {'id':ident, 'provider':cfg['id'], 'base':cfg['base'], 'owner':cfg['owner'], 'model':cfg['model']}
+    return {'id':ident, 'provider':cfg['id'], 'base':cfg['base'], 'owner':cfg['owner'], 'model':cfg['model'],
+            'billing':billing}
 
 
 class RemoteFailed(ValueError):
@@ -187,6 +190,8 @@ def video_result(handle, deadline_seconds=1200):
                 raise
         else:
             status = reply.get('status')
+            if status in ('succeeded','failed','cancelled','canceled','expired'):
+                model_spend.settle_deferred(handle.get('billing'), reply)
             if status == 'succeeded':
                 result = (reply.get('content') or {}).get('video_url')
                 if not result:

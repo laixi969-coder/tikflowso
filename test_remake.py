@@ -15,6 +15,7 @@ from unittest.mock import patch
 import zipfile
 
 import control_settings
+import admin_dashboard
 import model_spend
 import workspace as ws
 from remake import catalog, media, platforms, share, store, works
@@ -44,7 +45,8 @@ class Gateway(BaseHTTPRequestHandler):
         if self.path == '/v1/models?after=gpt-4o':
             return self.reply({'data':[{'id':'doubao-seedream-4-5'},{'id':'doubao-seedance-2-0'}]})
         if self.path.startswith('/v1/contents/generations/tasks/'):
-            return self.reply({'status':'succeeded','content':{'video_url':self.server.base+'/clip.mp4'}})
+            return self.reply({'status':'succeeded','content':{'video_url':self.server.base+'/clip.mp4'},
+                               'usage':{'prompt_tokens':20,'completion_tokens':5}})
         self.send_error(404)
 
     def do_POST(self):
@@ -58,10 +60,10 @@ class Gateway(BaseHTTPRequestHandler):
                 shot={'title':'展示','purpose':'开场','camera':'中景','action':'动作','scene':'房间','dialogue':'你好',
                       'prompt':'展示动作','seconds':4,'keyframe':1}
                 plan=json.dumps({'summary':'外套展示','shots':[shot]*n},ensure_ascii=False)
-            return self.reply({'choices':[{'message':{'content':plan}}]})
+            return self.reply({'choices':[{'message':{'content':plan}}],'usage':{'prompt_tokens':20,'completion_tokens':5}})
         if self.path.endswith('/images/generations'):
             self.server.images.append(body)
-            return self.reply({'data':[{'b64_json':self.server.photo}]})
+            return self.reply({'data':[{'b64_json':self.server.photo}],'usage':{'input_tokens':20,'output_tokens':5}})
         if self.path.endswith('/contents/generations/tasks'):
             self.server.videos.append(body)
             return self.reply({'id':'clip-'+str(len(self.server.videos))})
@@ -128,6 +130,7 @@ class RemakeTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'),'requires FFmpeg')
     def test_generated_shots_resume_and_export(self):
         self.save()
+        self.enterContext(patch.object(model_spend,'trusted_local',return_value=False))
         self.enterContext(platforms.scope(self.conn,1))
         ref=Path('qa/samples/vision/two-shots.mp4')
         source=ref.read_bytes()
@@ -162,6 +165,15 @@ class RemakeTests(unittest.TestCase):
         self.conn.commit()
         work=finish('complete')
         self.assertEqual(len(self.server.videos),2)
+        month = self.conn.execute("SELECT completed_month FROM cost_outputs WHERE id=?", (ident,)).fetchone()[0]
+        costs = admin_dashboard.output_costs(self.conn,month)
+        totals = next(r for r in costs['units'] if r['model'] is None)
+        self.assertEqual((totals['outputs'],totals['settled'],totals['pending']), (1,1,0))
+        self.assertEqual(totals['average'],totals['metered'])
+        video = 'doubao-seedance-2-0'
+        self.assertEqual(next(r for r in costs['units'] if r['model']==video)['metered'],2_400_400)
+        self.assertEqual([(r['state'],r['retry'],r['metered']) for r in costs['attempts'] if r['model']==video],
+                         [('failed',0,1_200_200),('succeeded',1,1_200_200)])
         self.assertTrue(all(v['duration']==4 and v['generate_audio'] and v['content'][-1]['role']=='reference_video' for v in self.server.videos))
         output=self.path.parent/'output.mp4'
         output.write_bytes(works.blob(ident,'final'))
