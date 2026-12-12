@@ -12,7 +12,7 @@ import model_spend
 import transcription
 import vision
 import workspace as ws
-from . import media, models, motion as remake_motion, package, platforms, share, network
+from . import media, models, motion as remake_motion, package, platforms, share, network, video_edits
 from .store import db, dumps, uid, using
 from workspace import now
 
@@ -72,6 +72,7 @@ def capacity(conn, project, extra=0):
         (SELECT coalesce(sum(length(clip)),0) FROM remake_segments s JOIN video_remakes w ON w.id=s.remake_id WHERE w.project_id=?) +
         (SELECT coalesce(sum(length(photo)+coalesce(length(voice),0)),0) FROM remake_actors WHERE project_id=?)""",
         (project,project,project)).fetchone()[0]
+    total += conn.execute("SELECT coalesce(sum(length(body)),0) FROM content_blobs WHERE owner=?", (project,)).fetchone()[0]
     if total+extra > 512*1024*1024:
         raise ws.RequestError(413, '工作区复刻素材已达到 512 MiB，请先删除旧作品')
 
@@ -148,7 +149,7 @@ def variant(user, project, ident, args):
         if row['mode'] == 'live':
             c.execute("INSERT INTO cost_outputs(id,kind,owner) VALUES(?,'film',?)", (variant_id,project))
         c.execute("INSERT INTO remake_media SELECT ?,slot,bytes FROM remake_media WHERE remake_id=? AND "
-                  "(slot IN ('original','garment') OR slot GLOB 'frame-[0-9]*' OR slot GLOB 'board-[0-9]*' "
+                  "(slot IN ('original','garment') OR slot GLOB 'ref-*' OR slot GLOB 'frame-[0-9]*' OR slot GLOB 'board-[0-9]*' "
                   "OR slot GLOB 'motion-[0-9]*' OR slot GLOB 'plate-[0-9]*')", (variant_id, ident))
         capacity(c, project)
     return variant_id
@@ -160,7 +161,10 @@ def list_works(project):
             'WHERE project_id=? ORDER BY updated_at DESC,id DESC LIMIT 150', (project,))]
         actors = [dict(r) for r in c.execute("SELECT id,name,(voice IS NOT NULL OR voice_uri!='') AS has_voice "
             "FROM remake_actors WHERE project_id=? ORDER BY name,id", (project,))]
-    return {'works': works, 'actors': actors, 'capabilities': readiness(), 'share_ready':bool(platforms.route('share'))}
+    routes={role:('个人' if cfg['owner'] else '共享')+' · '+cfg['base'].split('/')[2]+' · '+cfg['model']
+            for role in (*platforms.ROLES,'share') if (cfg:=platforms.route(role))}
+    return {'works': works, 'actors': actors, 'capabilities': readiness(), 'share_ready':bool(platforms.route('share')),
+            'destinations':routes}
 
 
 def detail(project, ident):
@@ -273,9 +277,32 @@ def enqueue(conn, user, ident, kind, args):
             raise ValueError('补充口播最多 12000 字')
         data['transcript']=text.strip()
         conn.execute('UPDATE video_remakes SET data=? WHERE id=?',(dumps(data),ident))
-    if kind == 'board':
+    if kind == 'board' and args.get('accept_trial') is True:
+        if not data.get('trial'):
+            raise ValueError('请先试做一镜')
+        payload.update(data['trial'])
+        payload.pop('trial_index')
+        payload['revision']=row['revision']
+        actor_for(conn,project,payload['actor_id'],demo)
+    elif kind == 'board' and 'redo' in args:
+        i=args['redo']
+        if row['stage']!='board' or type(i)!=int or not 0<=i<len(data['shots']):
+            raise ValueError('请选择已确认分镜中的一镜')
+        actor_for(conn,project,data['actor_id'],demo)
+        payload.update(redo=i,actor_id=data['actor_id'],changes=data.get('changes',{}),
+                       garment_asset_id=data.get('garment_asset_id'),garment_name=data.get('garment_name'),
+                       garment_hash=uid(),garment_normalized=True)
+        conn.execute("DELETE FROM remake_media WHERE remake_id=? AND slot GLOB 'prep-*'",(ident,))
+    elif kind == 'board':
+        if args.get('trial_index') is not None:
+            i=args['trial_index']
+            if demo or row['stage']!='analyzed' or type(i)!=int or not 0<=i<len(data['shots']):
+                raise ValueError('请选择有效的试做镜头')
+            payload['trial_index']=i
         actor = actor_for(conn,project,args.get('actor_id'),demo)
         payload['actor_id'] = actor['id']
+        changes=video_edits.prepare(conn,ident,data,args,demo)
+        payload['changes']=changes
         raw = None
         if args.get('garment'):
             raw = image_data(args['garment'])
@@ -288,6 +315,8 @@ def enqueue(conn, user, ident, kind, args):
             digest = hashlib.sha256(raw).hexdigest()
             payload.update(garment_asset_id=digest, garment_hash=digest, garment_name=name)
             save_blob(conn,ident,'input-garment-'+digest,raw)
+        if changes:
+            payload['garment_hash']=hashlib.sha256(dumps([payload.get('garment_hash'),changes]).encode()).hexdigest()
         conn.execute("DELETE FROM remake_media WHERE remake_id=? AND slot GLOB 'prep-*' AND slot NOT GLOB ?",
                      (ident,board_prefix(actor['id'],payload.get('garment_hash'))+'[0-9]*-*'))
         capacity(conn,project)
@@ -430,13 +459,28 @@ def analyze(task, data, folder, demo):
 
 def board(task, data, folder, actor, demo, payload):
     files, used = {}, set()
+    redo=payload.get('redo')
+    selected=payload.get('trial_index',redo)
+    changes=payload.get('changes',{})
+    extras={}
+    for key in changes.get('refs',{}):
+        if redo is not None:
+            extras[key]=blob(task['work'],'ref-'+key)
+        else:
+            source=blob(task['work'],'input-ref-'+key)
+            if hashlib.sha256(source).hexdigest()!=changes['refs'][key]:
+                raise ValueError('试做参考已变化，请重新选择')
+            extras[key]=media.photo(folder,source,'ref-'+key)
+        files['ref-'+key]=extras[key]
     garment_id = payload.get('garment_asset_id') or ''
     garment = None
     if garment_id:
-        raw = blob(task['work'],'input-garment-'+garment_id)
+        raw = blob(task['work'],'garment' if redo is not None else 'input-garment-'+garment_id)
         garment = raw if payload.get('garment_normalized') else media.photo(folder,raw,'garment')
         files['garment'] = garment
     for i, shot in enumerate(data['shots']):
+        if selected is not None and i!=selected:
+            continue
         progress(task, f'正在准备第 {i+1} 镜的人物与场景', i, len(data['shots']))
         prefix = board_prefix(actor['id'],payload.get('garment_hash',''))+f'{i}-'
         with db() as c:
@@ -464,7 +508,9 @@ def board(task, data, folder, actor, demo, payload):
                 prompt += f'服装完全以图{len(refs)}的商品为准，保持其廓形、颜色、纹理和细节，服装替换优先于镜头描述中的原衣着。'
             else:
                 prompt += '沿用图1中的服装。'
-            result, model = models.keyframe(refs, prompt+'去掉贴纸与文字。\n'+models.visual_prompt(shot))
+            current=changes if i in changes.get('shots',[]) else {}
+            override=video_edits.prompt(current,refs,extras)
+            result, model = models.keyframe(refs, prompt+'不添加字幕和贴纸。\n'+models.visual_prompt(shot)+'\n'+override)
             raw = media.photo(folder, result, 'board')
             shot_models = [model]
             prepared = {'board': raw}
@@ -483,6 +529,11 @@ def board(task, data, folder, actor, demo, payload):
                 save_blob(c, task['work'], prefix+'model', dumps(shot_models).encode())
                 capacity(c, task['project_id'])
         files[f'board-{i}'] = raw
+    if 'trial_index' in payload:
+        data['trial']=payload
+        return task['title'], ', '.join(sorted(used)), files
+    data.pop('trial',None)
+    data['changes']=changes
     data.update(actor_id=actor['id'], actor_name=actor['name'], has_voice=bool(actor['voice'] or actor['voice_uri']),
                 garment_asset_id=garment_id, garment_name=payload.get('garment_name',''))
     return task['title'], ', '.join(sorted(used)), files
@@ -500,10 +551,15 @@ def checkpoint(task, index, signature, handle=None, clip=None):
 def render_movie(task, data, folder, actor, sound, demo, use_motion):
     clips, used = [], set()
     garment = blob(task['work'],'garment') if data.get('garment_asset_id') else None
+    changes=data.get('changes',{})
+    extras={key:blob(task['work'],'ref-'+key) for key in changes.get('refs',{})}
     wardrobe_hash = hashlib.sha256(garment).hexdigest() if garment else None
     for i, shot in enumerate(data['shots']):
         progress(task, f'正在生成第 {i+1} / {len(data["shots"])} 镜', i, len(data['shots']))
         inputs = [shot, actor['id'], sound, use_motion]
+        current=changes if i in changes.get('shots',[]) else {}
+        if current:
+            inputs.append(current)
         if wardrobe_hash:
             inputs.append(wardrobe_hash)
         sig = hashlib.sha256(dumps(inputs).encode()).hexdigest()
@@ -520,7 +576,7 @@ def render_movie(task, data, folder, actor, sound, demo, use_motion):
                 if not handle:
                     plate = blob(task['work'], f'plate-{i}') if actor['portrait_uri'] else None
                     motion = blob(task['work'], f'motion-{i}') if use_motion else None
-                    content = models.video_content(shot, frame, actor, sound, plate, motion, garment)
+                    content = models.video_content(shot, frame, actor, sound, plate, motion, garment, current, extras)
                     handle = models.start_video(content, shot['seconds'], sound)
                     checkpoint(task, i, sig, handle)
                 try:
@@ -573,19 +629,25 @@ def run(task, payload):
     with db() as c:
         c.execute('BEGIN IMMEDIATE')
         require_active_task(c, task)
+        trial='trial_index' in payload
+        stage='analyzed' if trial else NEXT[kind]
         updated = c.execute('UPDATE video_remakes SET title=?,stage=?,data=?,revision=revision+1,updated_at=? '
-                            'WHERE id=? AND task_id=? AND revision=?', (title, NEXT[kind], dumps(data), now(),
+                            'WHERE id=? AND task_id=? AND revision=?', (title, stage, dumps(data), now(),
                                                                         ident, task['id'], payload['revision']))
         if not updated.rowcount:
             raise ValueError('作品版本已变化，生成结果未覆盖当前版本')
-        if kind == 'board':
+        if kind=='board' and 'redo' in payload:
+            c.execute("DELETE FROM remake_media WHERE remake_id=? AND slot GLOB 'prep-*'",(ident,))
+        elif kind == 'board' and not trial:
             c.execute("DELETE FROM remake_media WHERE remake_id=? AND (slot GLOB 'prep-*' OR slot GLOB 'plate-*' "
-                      "OR slot GLOB 'input-garment-*' OR slot='garment')", (ident,))
+                      "OR slot GLOB 'input-garment-*' OR slot GLOB 'input-ref-*' OR slot GLOB 'ref-*' OR slot='garment')", (ident,))
         for slot, raw in files.items():
             save_blob(c, ident, slot, raw)
         if kind == 'analyze':
             c.execute("DELETE FROM remake_media WHERE remake_id=? AND slot='upload'", (ident,))
-        if kind in ('render', 'board'):
+        if kind=='board' and 'redo' in payload:
+            c.execute('DELETE FROM remake_segments WHERE remake_id=? AND shot=?',(ident,payload['redo']))
+        elif kind in ('render', 'board'):
             c.execute('DELETE FROM remake_segments WHERE remake_id=?', (ident,))
         c.execute("UPDATE remake_jobs SET state='SUCCEEDED',model=?,updated_at=? WHERE id=?", (model,now(),task['id']))
         capacity(c, project)

@@ -31,6 +31,8 @@ def dumps(value):
 
 
 def init(conn):
+    from . import content_store
+    content_store.init(conn)
     conn.executescript("""
         CREATE TABLE IF NOT EXISTS model_platforms(
             id TEXT PRIMARY KEY, owner INTEGER NOT NULL, kind TEXT NOT NULL, base TEXT NOT NULL,

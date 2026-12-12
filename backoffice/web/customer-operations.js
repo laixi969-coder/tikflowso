@@ -84,9 +84,9 @@ function profile(data, currentMonth, esc) {
       label('可用余额') + '<b>' + money(Math.max(0,data.budget-used)) + '</b></div>';
   }
   const log = data.followup;
-  const unitRows = ['film','research'].map(kind=>{
+  const unitRows = ['film','creative','research'].map(kind=>{
     const unit=data.units.find(u=>u.kind===kind);
-    return '<tr><th scope="row">' + label(kind==='film'?'成片':'研究任务') + '</th>' +
+    return '<tr><th scope="row">' + label(kind==='film'?'成片':kind==='creative'?'素材制作':'研究任务') + '</th>' +
       cells([number(unit?.outputs || 0),number(unit?.settled || 0),unit?.average != null ? money(unit.average) : '—',
         money(unit?.metered || 0),money(unit?.pending || 0)]) + '</tr>';
   }).join('');

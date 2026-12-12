@@ -1010,6 +1010,9 @@ function details(data) {
     '</p></div><div class="profile-actions"><button class="btn" data-save>' +
     icon("favorites", 15) +
     "加入收藏</button>" +
+    (r.kind === "products" ? '<a class="btn" data-create-content href="' + esc(href("creative", {
+      tool:"content", source:data.source, market:data.market, days:data.days, date:data.date, product_id:r.id
+    })) + '">制作商品素材</a>' : '') +
     (r.kind === "products" ? '<a class="btn" data-product-inspiration href="' + esc(href("inspiration", {
       source:data.source, market:data.market, days:data.days, date:data.date, product_id:r.id
     })) + '">为这个商品找灵感</a>' : '') +
@@ -1350,6 +1353,7 @@ function inspirationBoard(data) {
     '</datalist><button class="primary">' + esc(t("看选题")) + '</button></div></form>' +
     (data.products.length ? '<nav class="reference-topics" aria-label="' + esc(t("本期商品")) + '"><strong>' + esc(t("本期商品")) + '</strong>' +
     data.products.slice(0, 6).map(({name,id}) => '<a class="btn" data-source-text href="' + esc(href("inspiration", {...windowParams, product_id:id})) + '">' + esc(name) + '</a>').join("") + '</nav>' : '') +
+    (data.product ? '<a class="btn primary" data-create-content href="'+esc(href("creative", {...windowParams,tool:"content",product_id:data.product.id}))+'">'+(en ? "Create product assets" : "制作商品素材")+'</a>' : '') +
     productVideoPanel(data, windowParams) +
     (subject || (data.source === "demo" && data.products.length) ? '<section class="panel daily-shelf" data-daily><div class="idea-heading"><h2>' +
       esc(t("今日视频参考")) + '</h2><small data-daily-status role="status">' +

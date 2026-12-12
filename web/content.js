@@ -1,0 +1,884 @@
+import { editImage } from './content-editor.js';
+
+const base = 'content-remakes';
+const url = (id) => '/api/' + base + '/file?id=' + encodeURIComponent(id);
+const apiUrl = (path) => '/api/' + base + '/' + path;
+const statuses = {
+  queued: '排队中',
+  running: '处理中',
+  done: '已完成',
+  failed: '失败 · 额度已退',
+  cancelled: '已取消',
+  uncertain: '待核账',
+  review: '待质检',
+  approved: '可使用',
+  adopted: '已采用',
+  rejected: '待重做',
+  blocked: '不可用',
+};
+const rights = { reference: '仅参考', generate: '可生成', export: '可交付' };
+const kinds = {
+  still: '生成场景图',
+  motion: '生成微动',
+  place: '复制到分镜',
+  sequence: '合成图集短片',
+  analyse: '分析拍法',
+};
+const locks = {
+  服饰: '领口、版型、衣长、纹路、图案和面料',
+  发饰: '尺寸、数量、佩戴位置与朝向',
+  首饰: '镶嵌、数量、色泽和佩戴位置',
+  包装: '实物字样、容量、封口和 Logo',
+  通用: '真实比例、颜色、数量和材质',
+};
+const ratios = ['3:4', '9:16', '1:1', '4:3', '16:9'];
+const cost = (v) => (v == null ? '外部费用未知' : '$' + (v / 1e6).toFixed(4));
+const bytes = (file) =>
+  new Promise((ok, no) => {
+    const r = new FileReader();
+    r.onload = () => ok(r.result.split(',')[1]);
+    r.onerror = no;
+    r.readAsDataURL(file);
+  });
+const btn = (id, name, primary = false) =>
+  `<button type="button" class="btn${primary ? ' primary' : ''}" data-do="${id}">${name}</button>`;
+const fileTypes = 'image/png,image/jpeg,image/webp';
+
+export async function renderContent(root, c, { get, esc, download }) {
+  const me = await get('me');
+  if (me.guest) {
+    root.innerHTML =
+      '<section class="panel tf-panel"><h2>商品场景图与图文复刻</h2><p>登录后，从单张商品实拍或已授权的图文链接开始。</p><a class="btn primary" href="#account">登录或注册</a> <a class="btn" href="#creative?tool=remake">视频复刻示例</a></section>';
+    return;
+  }
+  const api = (path, data) => get(base + (path ? '/' + path : ''), data);
+  let lib = await api(''),
+    selected = [],
+    draft = null,
+    imports = null,
+    busy = false,
+    queueTimer;
+  const q = (selector) => host.querySelector(selector);
+  const field = (name) => q('[name="' + name + '"]');
+  const val = (name) => field(name).value.trim();
+  const options = (list, active) =>
+    list.map((k) => `<option${k === active ? ' selected' : ''}>${esc(k)}</option>`).join('');
+  const input = (label, key, value = '', attrs = '') =>
+    `<label>${label}<input name="${key}" value="${esc(value)}" ${attrs}></label>`;
+  const select = (label, key, list, active) =>
+    `<label>${label}<select name="${key}">${options(list, active)}</select></label>`;
+  const multi = (label, key, hint) =>
+    `<label>${label}<textarea rows="3" name="${key}" placeholder="${hint}"></textarea></label>`;
+  const levels = ['保持', '低', '中', '高'];
+  const assets = () => lib.assets.filter((a) => a.market === val('market') && a.state !== 'blocked');
+  const find = (id) => assets().find((a) => a.id === id);
+  const picked = () => selected.map(find).filter(Boolean);
+  const images = () => assets().filter((a) => a.mime.startsWith('image/'));
+  const scope = { source: c.params.product_id ? c.source : '', date: c.date, days: c.days };
+  const product = c.params.product_id || '';
+  root.innerHTML = `<div class="ct">
+    <div class="ct-line"><a class="tf-back" href="#creative">← AI 创作工具</a><a class="tf-back" href="#creative?tool=remake">视频链接与原片拆镜 →</a></div>
+    <section class="panel tf-panel"><div class="ct-line"><h2>商品场景图与图文复刻</h2><div class="ct-line"><select aria-label="已存草稿" name="draft"></select>${btn('open', '打开') + btn('save', '保存方案') + btn('copy', '另存') + btn('removeDraft', '删除草稿')}</div></div>
+    <div class="tf-form ct-meta">${input('方案名称', 'title', product ? product + ' · 商品素材' : '灵感创作 · ' + new Date().toISOString().slice(0, 10), 'maxlength="150"') + select('目标市场', 'market', lib.markets, c.market) + input('平台', 'platform', c.market === 'CN' ? '抖音' : 'TikTok Shop') + input('商品 ID（可选）', 'product', product) + input('款色 / 尺码 / 临时 SKU', 'sku', '', 'maxlength="80"')}</div>
+    <p class="muted" data-context></p></section>
+    <output class="ct-message" role="status"></output>
+    <div class="ct-layout">
+    <section class="panel tf-panel">
+      <div class="ct-line"><h2>01　素材库</h2>${btn('refresh', '刷新')}</div>
+      <div class="tf-form"><div class="tf-fields">
+        <label>本次导入权限<select name="rights"><option value="reference">仅供参考</option><option value="generate">允许用于生成</option><option value="export">允许生成与对外交付</option></select></label>
+        ${input('授权截止（可选）', 'expires', '', 'type="date"')}
+      </div>
+      <label class="ct-check"><input type="checkbox" name="consent">我已核实所选市场、素材及肖像的使用权限</label>
+      <label class="ct-drop">拖入或选择实拍、参考图、品牌素材<input type="file" name="files" accept="${fileTypes}" multiple><small>JPG / PNG / WebP　每张 10 MiB，合计 50 MiB</small></label>
+      ${btn('upload', '上传到当前市场', true)}
+      <details><summary>从图文分享链接提图</summary>
+        ${multi('小红书、抖音或 TikTok 图文', 'link', '粘贴授权分享链接')}
+        <div class="ct-line">${btn('resolve', '确认解析')}<small>${lib.caps.share ? esc(lib.caps.share.host) : '待配置分享服务'}</small></div>
+        <div data-imports></div>
+      </details>
+      <details><summary>从已核验的视频分镜提图</summary>
+        <label>选择正式作品<select name="board"></select></label><div data-frames></div>${btn('frames', '确认分镜可用并导入')}</details>
+      <details><summary>图片溯源 · 在工作区内匹配原文件</summary><input type="file" name="match" accept="${fileTypes}">${btn('match', '查找出处')}</details>
+      <label>筛选名称 / SKU<input type="search" name="search"></label>
+      <div class="ct-line">${btn('all', '全选可用') + btn('clear', '清空选择')}</div>
+      <div data-assets class="ct-assets"></div><div data-blocked></div></div>
+    </section>
+    <section class="panel tf-panel"><div class="ct-line"><h2>02　制作与交付</h2><a href="#account?section=models">模型设置 ↗</a></div>
+      <p class="muted">按选择顺序排列，可单页编辑。静图生成先选实物，再指定拍法与其他参考。</p>
+      <div data-order></div>
+      <nav class="ct-line ct-tabs">${btn('tab-still', '场景图') + btn('tab-gallery', '图文排版') + btn('tab-motion', '微动与分镜')}</nav>
+      <div class="tf-form" data-tab="still">
+        <div class="tf-fields">${
+          select('品类', 'category', Object.keys(locks), '通用') +
+          select('画幅', 'ratio', ratios, '3:4') +
+          select('背景变化', 'background', levels, '中') +
+          select('展示变化', 'display', levels, '保持')
+        }</div>
+        <small data-lock></small>
+        ${multi('场景 · 每行一个', 'scene', '例如：窗边自然光、木色桌面') + multi('拍法、动作与不可改区域', 'prompt', '保持服装颜色，仅让模特轻侧身。不要添加未提供的卖点。')}
+        <label class="ct-check"><input name="batch" type="checkbox">按选中的多张实物图分别制作（每张须绑定 SKU）</label>
+        <label class="ct-check"><input name="swap" type="checkbox">逐页换品（首图为新商品，每张「拍法」图各做一页，其他用途作共用参考）</label>
+        ${input('每景版本数', 'copies', '1', 'type="number" min="1" max="4"')}
+        <div class="ct-line">${btn('analyse', '分析首图') + btn('plan', '展开生成清单', true)}</div>
+        <small data-image-cap></small>
+      </div>
+      <div class="tf-form" data-tab="gallery" hidden>
+        ${multi('图文正文', 'body', '在此改写商品卖点、步骤和规格') + input('标签', 'tags') + input('每张静图展示秒数', 'seconds', '3', 'type="number" min="0.25" max="15" step="0.25"')}
+        <div class="ct-line">${btn('export', '按顺序下载 ZIP', true) + btn('sequence', '合成静音竖屏短片')}</div>
+        <small>整包仅含交付文件、标题正文、标签与规格清单。视频采用完整画幅，空余区域留边。</small>
+      </div>
+      <div class="tf-form" data-tab="motion" hidden>
+        <div class="tf-fields">${select('动作预设', 'preset', ['通用', '手持手机', '自定义']) + select('输出比例', 'motionRatio', ['沿用静图', ...ratios])}</div>
+        <label>短边档位<select name="resolution">${['480p', '720p', '1080p'].map((x) => `<option ${lib.motion_sizes.includes(x) ? '' : 'disabled'} value="${x}">${x}${lib.motion_sizes.includes(x) ? '' : ' · 服务未开放'}</option>`).join('')}</select></label>
+        ${multi('轻动作', 'action', '例如：镜头缓慢前后轻晃，只做一次')}
+        <small>一次轻动作，首中尾帧需完整核验。请求 4 秒，截取前 3 秒，交付静音 MP4。原生 Live Photo 尚未开放。</small>
+        ${btn('motion', '预览微动清单', true)}
+        <details><summary>复制到已完成视频的分镜</summary><label>目标作品<select name="work"></select></label><label>插入位置<select name="shot"></select></label><div data-target></div>
+        <p>选中一张静图或一条视频。生成独立静音副本，不修改原时间轴。静图按镜头时长展示。</p><label class="ct-check"><input type="checkbox" name="placement">已核实目标作品的再创作与交付权限</label>${btn('place', '预览分镜替换')}</details>
+      </div>
+      <div data-plan></div>
+    </section></div>
+    <section class="panel tf-panel"><div class="ct-line"><h2>03　任务与质检</h2>${btn('refresh', '刷新任务')}</div><div data-tasks></div></section>
+    </div>`;
+  const host = root.querySelector('.ct');
+  const message = (str, bad = false) => {
+    const out = q('.ct-message');
+    out.textContent = str;
+    out.classList.toggle('bad', bad);
+  };
+  const auth = () => {
+    if (!field('consent').checked) throw Error('请先核实素材使用范围并勾选确认');
+    return {
+      confirmed: true,
+      market: val('market'),
+      platform: val('platform'),
+      sku: val('sku'),
+      product: val('product'),
+      source: scope.source,
+      rights: val('rights'),
+      expires: val('expires'),
+    };
+  };
+  const thumb = (a) =>
+    a.mime.startsWith('video')
+      ? `<video src="${url(a.id)}" controls loop playsinline preload="metadata"></video>`
+      : `<img src="${url(a.id)}" loading="lazy" alt="${esc(a.name)}">`;
+  const roles = new Map();
+  function line(a) {
+    const m = a.details;
+    return esc(
+      [
+        a.sku,
+        m.width + ' × ' + m.height,
+        m.seconds ? m.seconds + ' s · ' + m.fps + ' fps' : '',
+        m.ai ? 'AI 生成' : '',
+        rights[a.rights],
+        statuses[a.state],
+      ]
+        .filter(Boolean)
+        .join(' · '),
+    );
+  }
+  const filtered = () =>
+    assets().filter((a) => (a.name + ' ' + a.sku).toLowerCase().includes(val('search').toLowerCase()));
+  function library() {
+    q('[data-context]').textContent = scope.source
+      ? '来源 ' +
+        scope.source +
+        ' · ' +
+        scope.date +
+        ' · ' +
+        scope.days +
+        ' 天。榜单图片只作研究参考，请上传有权使用的实物。'
+      : '可先保存方案。无需参考视频，制作记录不会写入销量或 GMV。';
+    field('draft').innerHTML =
+      '<option value="">已存草稿</option>' +
+      lib.drafts
+        .map(
+          (d) =>
+            `<option value="${d.id}" ${d.id === draft?.id ? 'selected' : ''}>${esc(d.title)} · v${d.revision}</option>`,
+        )
+        .join('');
+    const blocked = lib.assets.filter(
+      (a) => a.market === val('market') && a.state === 'blocked' && a.removable,
+    );
+    q('[data-blocked]').innerHTML = blocked.length
+      ? `<details><summary>失效或已撤销 · ${blocked.length} 项</summary>${blocked.map((a) => `<p data-id="${a.id}">编号 ${a.id.slice(-8)} ${btn('purge', '删除')}</p>`).join('')}</details>`
+      : '';
+    q('[data-assets]').innerHTML =
+      filtered()
+        .map(
+          (a) => `<article data-id="${a.id}" class="${selected.includes(a.id) ? 'chosen' : ''}">
+      <button class="ct-pick" type="button" data-do="pick" aria-pressed="${selected.includes(a.id)}">${selected.includes(a.id) ? '✓ ' + (selected.indexOf(a.id) + 1) : '＋ 选择'}</button>
+      ${thumb(a)}<b>${esc(a.name)}</b><small>${line(a)}</small><div class="ct-line">${btn('inspect', '查看 / 审核') + (!a.mime.startsWith('video') ? btn('edit', '编辑') : '')}</div></article>`,
+        )
+        .join('') || '<p class="muted">该市场暂无匹配的素材。</p>';
+    order();
+  }
+  function order() {
+    selected = selected.filter(find);
+    q('[data-order]').innerHTML =
+      picked()
+        .map(
+          (a, i) => `<div class="ct-line ct-item" draggable="true" data-id="${a.id}">
+      <span>${i + 1}. ${esc(a.name)}</span><select aria-label="素材用途" data-role>${options(['商品实物', '拍法', '人物', '服装', '背景', '品牌'], roles.get(a.id) || (i ? '拍法' : '商品实物'))}</select>
+      ${btn('up', '↑') + btn('down', '↓') + btn('pick', '移除')}</div>`,
+        )
+        .join('') || '<p class="ct-empty">从素材库选择实拍图或图文页</p>';
+    q('[data-plan]').replaceChildren();
+  }
+  let target;
+  function setup() {
+    const cap = lib.caps.wardrobe;
+    for (const [id, role] of [
+      ['analyse', 'vision'],
+      ['plan', 'wardrobe'],
+      ['motion', 'video'],
+      ['resolve', 'share'],
+    ]) {
+      const button = q('[data-do="' + id + '"]');
+      button.disabled = id !== 'plan' && !lib.caps[role];
+      button.title = button.disabled ? '请在模型设置中配置相应服务' : '';
+    }
+    q('[data-image-cap]').textContent = cap
+      ? '场景图模型 · ' + cap.name
+      : '尚未配置参考图生成模型，可先本地编辑与导出。';
+    q('[data-lock]').textContent = '锁定 ' + locks[val('category')] + '。保持全部且没有新要求时只预览原图。';
+  }
+  function tab(id) {
+    root.querySelectorAll('[data-tab]').forEach((el) => (el.hidden = el.dataset.tab !== id));
+    root
+      .querySelectorAll('.ct-tabs button')
+      .forEach((el) => el.classList.toggle('primary', el.dataset.do === 'tab-' + id));
+    q('[data-plan]').replaceChildren();
+  }
+  function tasks() {
+    q('[data-tasks]').innerHTML =
+      lib.tasks
+        .map(
+          (t) => `<article class="ct-task" data-id="${t.id}">
+      <div><b>${esc(t.spec.name)} · ${kinds[t.spec.kind]}</b><p>${esc(statuses[t.state])} · ${esc(t.spec.provider.label)} ${t.metered != null ? '· 已计 ' + cost(t.metered) + ' / 待结 ' + cost(t.pending) : ''}</p>
+      <small>${esc(t.message)}</small></div><div class="ct-line">
+      ${t.output && find(t.output) ? btn('result', '对照与审核', true) : ''}
+      ${t.state === 'queued' && !t.resumable ? btn('cancel', '取消') : ''}
+      ${t.state === 'uncertain' ? btn('settle', '已核对账单') : ''}
+      ${t.state === 'failed' ? btn('retry', t.resumable ? '续查原任务' : '重新报价') : ''}
+      ${t.state === 'done' && t.spec.kind === 'analyse' ? btn('advice', '填入建议') : ''}</div></article>`,
+        )
+        .join('') || '<p class="muted">还没有制作任务。</p>';
+    clearTimeout(queueTimer);
+    if (lib.tasks.some((t) => ['queued', 'running'].includes(t.state)))
+      queueTimer = setTimeout(async () => {
+        if (!view.isConnected) return;
+        if (busy) {
+          tasks();
+          return;
+        }
+        try {
+          await reload(false);
+        } catch (err) {
+          message(err.message, true);
+        }
+      }, 2400);
+  }
+  async function reload(full = true) {
+    if (!view.isConnected) return;
+    const before = lib.assets.map((a) => a.id + a.state).join();
+    lib = await api('');
+    if (!view.isConnected) return;
+    if (full || before !== lib.assets.map((a) => a.id + a.state).join()) library();
+    tasks();
+  }
+
+  function inspect(a) {
+    if (!a) throw Error('当前市场无权访问该素材');
+    const d = document.createElement('dialog'),
+      m = a.details;
+    d.className = 'ct-modal';
+    const originals = a.parents.map(find).filter(Boolean);
+    d.innerHTML = `<div class="ct-line"><h2>${esc(a.name)}</h2>${btn('close', '关闭')}</div>
+      <div class="ct-compare">${[...originals, a].map((x) => `<figure>${thumb(x)}<figcaption>${esc(x.name)} · ${line(x)}</figcaption></figure>`).join('')}</div>
+      <p>${esc([a.market, m.platform, m.product, m.origin, m.page ? '第 ' + m.page + ' 页' : '', m.scene, a.exported ? '已导出 ' + new Date(a.exported * 1000).toLocaleString() : '', m.provider?.label, m.work ? '源作品 ' + m.work + ' v' + m.revision : '', a.expires ? '授权至 ' + a.expires : ''].filter(Boolean).join(' · '))}</p>
+      <details><summary>制作记录与文件指纹</summary><p>${esc(m.prompt)}</p><code>${esc(a.digest)}</code></details>
+      <div class="tf-form"><label>质检备注<input maxlength="500" value="${esc(m.note)}"></label>
+      <label class="ct-check"><input type="checkbox">已核验款色、数量、细节、品牌、肖像和授权范围，视频已检查首中尾帧</label></div>
+      <div class="ct-line">${btn('approved', '通过', true) + btn('rejected', '退回') + btn('adopted', '采用') + btn('file', '下载原尺寸') + btn('revoke', '撤销授权') + btn('delete', '删除素材')}</div><output role="status"></output>`;
+    root.append(d);
+    d.onclose = () => d.remove();
+    d.showModal();
+    const player = [...d.querySelectorAll('figure video')].at(-1);
+    if (player && a.mime === 'video/mp4') {
+      const seek = document.createElement('div');
+      seek.className = 'ct-line';
+      for (const [name, offset] of [
+        ['首帧', 0],
+        ['中帧', m.seconds / 2],
+        ['尾帧', Math.max(0, m.seconds - 1 / (m.fps || 24))],
+      ]) {
+        const b = document.createElement('button');
+        b.className = 'btn';
+        b.textContent = name;
+        b.onclick = () => {
+          player.pause();
+          player.currentTime = offset;
+        };
+        seek.append(b);
+      }
+      player.after(seek);
+    }
+    d.onclick = async (e) => {
+      const b = e.target.closest('[data-do]');
+      if (!b) {
+        if (e.target.matches('figure img')) e.target.classList.toggle('zoom');
+        return;
+      }
+      e.stopPropagation();
+      const action = b.dataset.do;
+      if (action === 'close') return d.close();
+      b.disabled = true;
+      try {
+        if (action === 'file') {
+          const r = await fetch(url(a.id) + '&download=1');
+          if (!r.ok) throw Error((await r.json()).error);
+          const blob = await r.blob();
+          return download(blob, a.name.replace(/\.[^.]+$/, '') + '.' + blob.type.split('/')[1]);
+        }
+        if (
+          ['revoke', 'delete'].includes(action) &&
+          !confirm('该素材及所有引用它的派生成果将不可用，确认继续？')
+        )
+          return;
+        await api('review', {
+          id: a.id,
+          action,
+          note: d.querySelector('input').value,
+          checked: d.querySelector('[type=checkbox]').checked,
+        });
+        d.close();
+        await reload();
+      } catch (err) {
+        d.querySelector('output').textContent = err.message;
+      } finally {
+        b.disabled = false;
+      }
+    };
+  }
+  const planBox = q('[data-plan]');
+  let rows = [],
+    quote = null;
+  function plan(kind) {
+    const list = picked();
+    if (!list.length) throw Error('请先在素材库选择图片或视频');
+    const baseSpec = {
+      kind,
+      market: val('market'),
+      platform: val('platform'),
+      product: val('product'),
+      sku: val('sku') || list[0].sku,
+      source: scope.source,
+      name: val('title'),
+      refs: selected.slice(),
+      roles: [...root.querySelectorAll('[data-role]')].map((f) => f.value),
+    };
+    if (kind === 'analyse')
+      return [{ ...baseSpec, refs: selected.slice(0, 1), roles: baseSpec.roles.slice(0, 1) }];
+    if (kind === 'sequence') return [{ ...baseSpec, seconds: Number(val('seconds')), ratio: '9:16' }];
+    if (kind === 'place') {
+      if (!field('placement').checked) throw Error('请核验目标视频的再创作与交付权限');
+      if (!target || list.length !== 1) throw Error('请选择一个素材与已完成的目标作品');
+      return [
+        {
+          ...baseSpec,
+          confirmed: true,
+          work: target.id,
+          revision: target.revision,
+          index: Number(val('shot')),
+          seconds: 3,
+          ratio: '9:16',
+        },
+      ];
+    }
+    if (kind === 'motion') {
+      if (!val('resolution')) throw Error('未开放微动档位');
+      if (val('preset') === '自定义' && !val('action')) throw Error('请描述一个轻动作');
+      const preset = {
+        通用: '固定构图，镜头缓慢推近',
+        手持手机: '手持手机自然轻微晃动，避免剧烈转场',
+        自定义: '',
+      };
+      return list.map((a) => {
+        const distance = (s) => {
+          const [x, y] = s.split(':');
+          return Math.abs(x / y - a.details.width / a.details.height);
+        };
+        const ratio =
+          val('motionRatio') === '沿用静图'
+            ? [...ratios].sort((x, y) => distance(x) - distance(y))[0]
+            : val('motionRatio');
+        return {
+          ...baseSpec,
+          ratio,
+          resolution: val('resolution'),
+          sku: a.sku || val('sku'),
+          roles: ['首帧'],
+          refs: [a.id],
+          name: a.name.slice(0, 160) + ' · 微动',
+          prompt: val('action') || preset[val('preset')],
+        };
+      });
+    }
+    const copies = Number(val('copies'));
+    if (!Number.isInteger(copies) || copies < 1 || copies > 4) throw Error('每景可选 1–4 版');
+    const scenes = val('scene')
+      .split(/\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (
+      !scenes.length &&
+      !val('prompt') &&
+      !field('swap').checked &&
+      val('background') === '保持' &&
+      val('display') === '保持' &&
+      (list.length === 1 || field('batch').checked)
+    ) {
+      inspect(list[0]);
+      return [];
+    }
+    const swap = field('swap').checked;
+    if (swap && list.length < 2) throw Error('请另选原图作为拍法参考');
+    if (!lib.caps.wardrobe) message('未配置参考图模型，当前可以预览清单，暂不能提交。');
+    let groups = field('batch').checked
+      ? list.map((a) => ({ ...baseSpec, refs: [a.id], roles: ['商品实物'], sku: a.sku }))
+      : [baseSpec];
+    if (swap) {
+      const pages = list.filter((a, i) => baseSpec.roles[i] === '拍法');
+      if (baseSpec.roles[0] !== '商品实物' || !pages.length)
+        throw Error('逐页换品时先选商品实物，再指定至少一张拍法图');
+      const common = list.slice(1).filter((a, i) => baseSpec.roles[i + 1] !== '拍法');
+      groups = pages.map((a, i) => ({
+        ...baseSpec,
+        page: i + 1,
+        refs: [list[0].id, a.id, ...common.map((x) => x.id)],
+        roles: ['商品实物', '拍法', ...baseSpec.roles.slice(1).filter((r) => r !== '拍法')],
+      }));
+    }
+    if (!scenes.length) scenes.push(swap ? '延续图2的版式和拍法' : '延续实物场景');
+    if (groups.length * scenes.length * copies > 40) throw Error('一次最多 40 项，请减少场景、实物或版本数');
+    return groups.flatMap((g) =>
+      scenes.flatMap((scene) =>
+        Array.from({ length: copies }, (_, i) => ({
+          ...g,
+          ratio: val('ratio'),
+          scene,
+          name: `${g.sku} · ${swap ? '第 ' + g.page + ' 页 · ' : ''}${scene.slice(0, 72)} · v${i + 1}`,
+          prompt: `${swap ? '仅以图2为构图参考，用图1实物替换图2原商品，保留握持、接触阴影和留白。' : ''}场景：${scene}。背景变化：${val('background')}。展示变化：${val('display')}。保持表示原样保留，低仅微调，中允许部分重构，高允许重设。锁定${locks[val('category')]}。${val('prompt')}`,
+        })),
+      ),
+    );
+  }
+  function preview(items) {
+    rows = items;
+    quote = null;
+    planBox.innerHTML = items.length
+      ? `<h3>本次清单 · ${items.length} 项</h3>
+      ${items
+        .map(
+          (
+            s,
+            i,
+          ) => `<label class="ct-check"><input type="checkbox" data-row="${i}" checked><span>${kinds[s.kind]} · ${esc(s.market)} · ${esc(s.name)} · ${esc(s.ratio)} ${s.kind === 'place' ? (s.index === -1 ? '追加到末尾' : '替换第 ' + (s.index + 1) + ' 镜') : s.kind === 'motion' ? esc(s.resolution) + ' · 4 秒计费 → 3 秒交付' : ''}
+      <small>${esc(s.refs.map((r, j) => s.roles[j] + ' ' + find(r)?.name).join(' / '))}</small><small>${esc(s.prompt)}</small></span></label>`,
+        )
+        .join('')}
+      ${btn('quote', '获取所选报价', true)}<div data-cost></div>`
+      : '';
+    if (items.length) planBox.scrollIntoView({ block: 'nearest' });
+  }
+  async function quotation() {
+    const items = [...planBox.querySelectorAll('[data-row]:checked')].map((f) => rows[Number(f.dataset.row)]);
+    const response = await api('quotes', { items });
+    if (
+      !q('[data-cost]') ||
+      JSON.stringify(items) !==
+        JSON.stringify(
+          [...planBox.querySelectorAll('[data-row]:checked')].map((f) => rows[Number(f.dataset.row)]),
+        )
+    )
+      return;
+    quote = response;
+    const providers = quote.items.map((i) => i.provider);
+    q('[data-cost]').innerHTML =
+      `<p>${quote.items.length} 项 · 消耗 ${quote.quota} 次生成额度（剩余 ${quote.remaining} 次） · ${providers.some((p) => p.reserve == null) ? '含个人平台，费用未知' : '共享预留上限 ' + cost(providers.reduce((v, p) => v + p.reserve, 0))}</p>
+      ${[...new Set(providers.map((p) => p.label + ' · 每项 ' + cost(p.reserve)))].map((s) => `<p>${esc(s)}</p>`).join('')}
+      <small>报价有效 15 分钟。云端任务会把选中素材和提示词发送到所示平台，最终费用按实际账单结算。</small>
+      ${quote.remaining < quote.quota ? '当前额度不足，请减少任务数量' : btn('confirm', '确认并开始处理', true)}`;
+  }
+
+  const savedFields =
+    'title market platform product sku category ratio background display scene prompt copies body tags seconds preset motionRatio resolution action'.split(
+      ' ',
+    );
+  async function drafts(action) {
+    if (action === 'open') {
+      const r = await api('draft?id=' + encodeURIComponent(val('draft')));
+      draft = { id: r.id, revision: r.revision };
+      const data = r.data;
+      scope.source = data.source || '';
+      scope.days = data.days;
+      scope.date = data.date;
+      for (const name of savedFields) if (typeof data[name] === 'string') field(name).value = data[name];
+      roles.clear();
+      selected = Array.isArray(data.selected) ? data.selected.filter(find) : [];
+      selected.forEach((id) => {
+        if (data.roles?.[id]) roles.set(id, data.roles[id]);
+      });
+      field('swap').checked = !!data.swap;
+      field('batch').checked = !!data.batch;
+      field('consent').checked = false;
+      library();
+      setup();
+      tab(['gallery', 'motion'].includes(data.tab) ? data.tab : 'still');
+      return message(selected.length === data.selected?.length ? '已恢复方案。' : '已跳过不可用的素材。');
+    }
+    if (action === 'removeDraft') {
+      const r = lib.drafts.find((d) => d.id === val('draft'));
+      if (!r || !confirm('确认删除所选草稿？已入库的素材会保留。')) return;
+      await api('delete-draft', { id: r.id, revision: r.revision });
+      if (r.id === draft?.id) draft = null;
+      message('已删除草稿');
+    } else {
+      const data = Object.fromEntries(savedFields.map((k) => [k, val(k)]));
+      draft = await api('drafts', {
+        ...(action === 'save' ? draft : {}),
+        title: val('title'),
+        data: {
+          ...scope,
+          ...data,
+          selected,
+          roles: Object.fromEntries(roles),
+          swap: field('swap').checked,
+          batch: field('batch').checked,
+          tab: q('[data-tab]:not([hidden])').dataset.tab,
+        },
+      });
+      message('已保存 v' + draft.revision);
+    }
+    await reload();
+  }
+  async function importFiles(remote) {
+    const meta = auth(),
+      files = remote ? [...q('[data-imports]').querySelectorAll('input:checked')] : [...field('files').files];
+    if (!files.length || files.length > 20) throw Error('一次请选择 1–20 张图片');
+    if (
+      !remote &&
+      (files.some((f) => f.size > 10 * 1024 * 1024) || files.reduce((n, f) => n + f.size, 0) > 50 * 1024 * 1024)
+    )
+      throw Error('单张最多 10 MiB，合计最多 50 MiB');
+    const errors = [],
+      added = [];
+    let reused = 0;
+    for (const f of files) {
+      const name = remote ? val('title') + ' · 第 ' + (Number(f.value) + 1) + ' 页' : f.name;
+      message('正在导入 ' + name);
+      try {
+        const data = remote ? { import: imports.id, index: Number(f.value) } : { bytes: await bytes(f) };
+        const a = await api('assets', { ...meta, name, ...data });
+        added.push(a.id);
+        if (a.reused) reused++;
+        if (remote) f.checked = false;
+      } catch (err) {
+        errors.push(name + '：' + err.message);
+      }
+    }
+    if (!remote) field('files').value = '';
+    selected.push(...added);
+    await reload();
+    message(
+      '已导入 ' + added.length + ' 张，其中复用 ' + reused + ' 张。' + errors.join('；'),
+      !!errors.length,
+    );
+  }
+  async function frameChoices() {
+    const el = q('[data-frames]'),
+      id = val('board');
+    el.replaceChildren();
+    if (!id) return;
+    const r = await get('remakes/' + id);
+    if (id !== val('board')) return;
+    el.dataset.revision = r.revision;
+    el.innerHTML = r.shots
+      .map(
+        (s, i) =>
+          `<label class="ct-check"><input type="checkbox" value="${i}"><img loading="lazy" src="/api/remakes/${r.id}/media/board-${i}" alt="">第 ${i + 1} 镜 · ${esc(s.title)}</label>`,
+      )
+      .join('');
+  }
+  async function targetWork() {
+    target = null;
+    field('placement').checked = false;
+    field('shot').replaceChildren();
+    q('[data-target]').replaceChildren();
+    const id = val('work');
+    if (!id) return;
+    const r = await get('remakes/' + encodeURIComponent(id));
+    if (val('work') !== id) return;
+    target = r;
+    field('shot').innerHTML =
+      '<option value="-1">追加到末尾</option>' +
+      r.shots
+        .map((s, i) => `<option value="${i}">替换镜头 ${i + 1} · ${s.seconds}s · ${esc(s.title)}</option>`)
+        .join('');
+    q('[data-target]').innerHTML =
+      `<video preload="metadata" controls src="/api/remakes/${r.id}/media/final"></video>`;
+  }
+  async function handle(b) {
+    const action = b.dataset.do,
+      id = b.closest('[data-id]')?.dataset.id,
+      a = find(id),
+      t = lib.tasks.find((t) => t.id === id);
+    if (['open', 'save', 'copy', 'removeDraft'].includes(action)) return drafts(action);
+    if (action.startsWith('tab-')) {
+      tab(action.slice(4));
+      return;
+    }
+    if (action === 'purge') {
+      if (!confirm('永久删除失效记录？')) return;
+      await api('review', { id, action: 'delete' });
+      return reload();
+    }
+    if (action === 'frames') {
+      const indexes = [...root.querySelectorAll('[data-frames] input:checked')].map((f) => Number(f.value));
+      const { ids } = await api('frames', {
+        ...auth(),
+        work: val('board'),
+        revision: Number(q('[data-frames]').dataset.revision),
+        indexes,
+      });
+      selected.push(...ids);
+      await reload();
+      tab('gallery');
+      return;
+    }
+    if (action === 'pageAll' || action === 'pageNone') {
+      q('[data-imports]')
+        .querySelectorAll('input')
+        .forEach((f) => (f.checked = action === 'pageAll'));
+      return;
+    }
+    if (action === 'upload' || action === 'pages') return importFiles(action === 'pages');
+    if (action === 'resolve') {
+      if (!lib.caps.share) throw Error('请先配置分享解析服务，或上传本地图文');
+      if (!confirm('将分享链接发给 ' + lib.caps.share.host + '，可能产生解析费用，是否继续？')) return;
+      imports = await api('imports', {
+        url: val('link'),
+        confirm: true,
+        fingerprint: lib.caps.share.fingerprint,
+      });
+      if (imports.title) field('title').value = imports.title;
+      if (imports.body) field('body').value = imports.body;
+      field('tags').value = imports.tags || '';
+      q('[data-imports]').innerHTML =
+        btn('pageAll', '全选') +
+        btn('pageNone', '取消全选') +
+        imports.pages
+          .map((ok, i) =>
+            ok
+              ? `<label class="ct-check"><input type="checkbox" value="${i}" checked>第 ${i + 1} 页<img loading="lazy" src="${apiUrl('page?id=' + imports.id + '&index=' + i)}" alt="原图不可读，请手动补图"></label>`
+              : `<p>第 ${i + 1} 页缺失，请本地补图</p>`,
+          )
+          .join('') +
+        btn('pages', '导入勾选页');
+      tab('gallery');
+      return;
+    }
+    if (action === 'match') {
+      const f = field('match').files[0];
+      if (!f || f.size > 100 * 1024 * 1024) throw Error('请选择 100 MiB 内的原文件');
+      const digest = Array.from(
+        new Uint8Array(await crypto.subtle.digest('SHA-256', await f.arrayBuffer())),
+        (x) => x.toString(16).padStart(2, '0'),
+      ).join('');
+      const { ids } = await api('match?digest=' + digest);
+      const matches = ids.map(find).filter(Boolean);
+      if (matches.length) inspect(matches[0]);
+      return message(
+        matches.length
+          ? '当前市场找到 ' + matches.length + ' 个相同文件：' + matches.map((a) => a.name).join('、')
+          : '当前市场没有完全相同的原文件，压缩或改图后无法精确匹配。',
+      );
+    }
+    if (action === 'inspect' || action === 'result') return inspect(a || find(t?.output));
+    if (action === 'edit') {
+      if (a.rights === 'reference' || !['approved', 'adopted'].includes(a.state))
+        throw Error('仅可编辑授权生成且已通过审核的素材');
+      return editImage(
+        root,
+        a,
+        images().filter((x) => x.rights !== 'reference' && ['approved', 'adopted'].includes(x.state)),
+        {
+          url,
+          esc,
+          save: async (bytes, parents) => {
+            const r = await api('assets', {
+              bytes,
+              parents,
+              confirmed: true,
+              rights: a.rights,
+              name: a.name.slice(0, 160) + ' · 编辑版',
+              market: a.market,
+              sku: a.sku,
+              product: a.details.product,
+              platform: a.details.platform,
+              source: a.details.source,
+            });
+            selected = selected.includes(id) ? selected.map((x) => (x === id ? r.id : x)) : [...selected, r.id];
+            if (roles.has(id)) roles.set(r.id, roles.get(id));
+            await reload();
+            message('新版本已保存，审核通过后可继续制作或交付。');
+          },
+        },
+      );
+    }
+    if (action === 'pick')
+      selected = selected.includes(id) ? selected.filter((x) => x !== id) : [...selected, id];
+    if (action === 'all')
+      selected = filtered()
+        .filter((a) => a.rights !== 'reference' && ['approved', 'adopted'].includes(a.state))
+        .map((a) => a.id);
+    if (action === 'clear') selected = [];
+    if (action === 'up' || action === 'down') {
+      const i = selected.indexOf(id),
+        j = i + (action === 'up' ? -1 : 1);
+      if (j >= 0 && j < selected.length) [selected[i], selected[j]] = [selected[j], selected[i]];
+    }
+    if (['pick', 'all', 'clear', 'up', 'down'].includes(action)) return library();
+    if (['plan', 'analyse', 'sequence', 'motion', 'place'].includes(action))
+      return preview(plan(action === 'plan' ? 'still' : action));
+    if (action === 'quote') return quotation();
+    if (action === 'confirm') {
+      if (!quote) throw Error('请重新报价');
+      const r = await api('jobs', { quote: quote.id, confirm: true });
+      preview([]);
+      message('已提交 ' + r.jobs.length + ' 项，可离开页面后返回查看。');
+    }
+    if (action === 'export') {
+      const r = await fetch(apiUrl('export'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ids: selected,
+          market: val('market'),
+          title: val('title'),
+          body: val('body'),
+          tags: val('tags'),
+        }),
+      });
+      if (!r.ok) throw Error((await r.json()).error);
+      return download(await r.blob(), 'tikflowso-content.zip');
+    }
+    if (action === 'advice') {
+      tab('still');
+      field('prompt').value = t.message;
+      field('prompt').focus();
+      return;
+    }
+    if (['retry', 'cancel', 'settle'].includes(action)) {
+      if (action === 'retry' && !t.resumable) return preview([t.spec]);
+      if (
+        action === 'settle' &&
+        !confirm('请先确认平台账单及任务状态。本操作仅释放工作区次数，不会变更外部费用。')
+      )
+        return;
+      await api('control', { id, action });
+    }
+    await reload();
+    setup();
+  }
+  const view = host;
+  view.oninput = (e) => {
+    if (e.target.closest('dialog')) return;
+    if (e.target.hasAttribute('data-row')) {
+      quote = null;
+      q('[data-cost]')?.replaceChildren();
+      return;
+    }
+    planBox.replaceChildren();
+    if (e.target.matches('[name=search]')) library();
+  };
+  view.onchange = (e) => {
+    const f = e.target;
+    if (f.hasAttribute('data-role')) roles.set(f.closest('[data-id]').dataset.id, f.value);
+    if (f === field('market')) {
+      selected = [];
+      field('consent').checked = false;
+      library();
+    }
+    if (f === field('category')) setup();
+    if (f === field('swap') && f.checked) field('batch').checked = false;
+    if (f === field('batch') && f.checked) field('swap').checked = false;
+    if (f === field('board')) frameChoices().catch((err) => message(err.message, true));
+    if (f === field('work')) targetWork().catch((err) => message(err.message, true));
+    if (f === field('shot') && target && Number(f.value) >= 0)
+      q('[data-target] video').currentTime = target.shots
+        .slice(0, Number(f.value))
+        .reduce((n, s) => n + s.seconds, 0);
+  };
+  view.onclick = async (e) => {
+    const b = e.target.closest('[data-do]');
+    if (!b || busy) return;
+    busy = true;
+    b.disabled = true;
+    message('');
+    try {
+      await handle(b);
+    } catch (err) {
+      message(err.message, true);
+    } finally {
+      busy = false;
+      b.disabled = false;
+    }
+  };
+  const orderBox = q('[data-order]');
+  let dragging;
+  orderBox.ondragstart = (e) => {
+    dragging = e.target.closest('[data-id]')?.dataset.id;
+  };
+  orderBox.ondragover = (e) => e.preventDefault();
+  orderBox.ondrop = (e) => {
+    e.preventDefault();
+    const at = selected.indexOf(e.target.closest('[data-id]')?.dataset.id);
+    if (at < 0 || !selected.includes(dragging)) return;
+    selected.splice(selected.indexOf(dragging), 1);
+    selected.splice(at, 0, dragging);
+    library();
+    dragging = null;
+  };
+  const drop = q('.ct-drop');
+  drop.ondragover = (e) => e.preventDefault();
+  drop.ondrop = (e) => {
+    e.preventDefault();
+    field('files').files = e.dataTransfer.files;
+  };
+  library();
+  setup();
+  tasks();
+  tab('still');
+  const works = (await get('remakes')).works.filter(
+    (w) => w.mode === 'live' && ['board', 'complete'].includes(w.stage),
+  );
+  field('board').innerHTML =
+    '<option value="">选择已保存的分镜</option>' +
+    works.map((w) => `<option value="${w.id}">${esc(w.title)}</option>`).join('');
+  field('work').innerHTML =
+    '<option value="">选择已完成视频</option>' +
+    works
+      .filter((w) => w.stage === 'complete')
+      .map((w) => `<option value="${w.id}">${esc(w.title)}</option>`)
+      .join('');
+  if (works.some((w) => w.id === c.params.board)) {
+    field('board').value = c.params.board;
+    field('board').closest('details').open = true;
+    await frameChoices();
+  }
+}

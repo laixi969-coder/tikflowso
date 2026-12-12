@@ -12,6 +12,7 @@ const tools = {
   product_title: ['商品标题', '根据提供的规格整理商品名称。'],
   outreach: ['达人邀约', '草拟合作邀请与交付沟通邮件。'],
   extract: ['文本脚本拆解', '从现有口播文字提取结构。'],
+  content: ['商品场景图与图文复刻','从授权实拍、图文链接制作场景图、微动和带货镜头。'],
   remake: ['视频复刻', '导入参考视频，选择人物，逐镜生成新作品。'],
   video: ['视频拆解', '从本地视频抽取关键时间点并分析画面。'],
   image_translate: ['图片翻译', '识别图中文字，输出原文和译文。'],
@@ -501,6 +502,10 @@ export async function renderTools(root,c){
         return await modelPlatforms(root,false,{get,esc});
       }
     }
+    if(key==='content'){
+      const {renderContent}=await import('./content.js');
+      return await renderContent(root,c,{get,esc,download});
+    }
     if(key==='remake'){
       const {renderRemake}=await import('./remake.js');
       return await renderRemake(root,c,{get,esc});
@@ -533,7 +538,7 @@ export async function renderTools(root,c){
       return;
     }
     const catalog={...tools,exports:['后台导出','查看任务进度，下载完整榜单。'],transcribe:['本机音轨转写','识别音轨并导出带时间码的字幕。'],alerts:['监控通知','查看阈值提醒和投递状态。'],contacts:['合作联系簿','登记和查找已授权的达人合作渠道。'],partners:['合作与货盘','整理素材、商品清单与推荐记录。']};
-    const groups=[['内容创作',['remake','extract','ideas','promotion','title','video','transcribe','text_translate']],['图片工具',['erase','image_translate']],['运营工具',['product_title','outreach','calc','contacts','partners','alerts','exports']],['数据研究',['agent']]];
+    const groups=[['内容创作',['content','remake','extract','ideas','promotion','title','video','transcribe','text_translate']],['图片工具',['erase','image_translate']],['运营工具',['product_title','outreach','calc','contacts','partners','alerts','exports']],['数据研究',['agent']]];
     const sections=view==='creative'?[groups[0],groups[1],[groups[2][0],['product_title','outreach']]]:groups;
     root.innerHTML=sections.map(([title,items])=>'<section><h2 data-ui-label>'+title+'</h2><div class="tf-tools">'+items.map(id=>'<a class="panel tf-tool" href="'+esc(link(view,{...scopeFor(c),tool:id}))+'"><span class="tf-tool-name">'+esc(catalog[id][0])+'<span>↗</span></span><small>'+esc(catalog[id][1])+'</small></a>').join('')+'</div></section>').join('');
   }catch(err){root.innerHTML=panel('加载失败',note(esc(err.message))+'<button class="btn" data-retry>重试</button>');root.querySelector('[data-retry]').onclick=()=>renderTools(root,c);}

@@ -50,7 +50,7 @@ import transcription
 import vision
 import platform_admin
 import control_settings
-from remake import platforms, routes as remake_routes, store as remake_store, works as remake_works
+from remake import content as content_studio, content_jobs, platforms, routes as remake_routes, store as remake_store, works as remake_works
 import research_usage
 import source_reconciliation
 import research_decisions
@@ -265,6 +265,7 @@ class Handler(BaseHTTPRequestHandler):
             size=int(self.headers.get("Content-Length","0"))
             binary=path in ("/api/transcribe","/api/video-analysis","/api/partners/asset","/api/remakes/upload")
             limit=transcription.LIMIT_BYTES if path in ("/api/transcribe","/api/video-analysis") else 12*1024*1024
+            if path=="/api/content-remakes/assets": limit=15*1024*1024
             if path=="/api/remakes/upload": limit=remake_works.media.MAX_BYTES+48000
             if not 0<=size<=limit: raise ws.RequestError(413,"文件超过大小上限")
             if self.headers.get_content_type()!=("application/octet-stream" if binary else "application/json"):
@@ -274,7 +275,7 @@ class Handler(BaseHTTPRequestHandler):
             if binary or size>128*1024:
                 with closing(connect()) as pre:
                     actor=self.current(pre,create=False)
-                    if binary or path in ("/api/import","/api/normalize-snapshots","/api/generate","/api/assistant/ask"):
+                    if binary or path in ("/api/content-remakes/assets","/api/import","/api/normalize-snapshots","/api/generate","/api/assistant/ask"):
                         if actor is None: raise ws.RequestError(401,"请先打开工作台或登录")
                         if path!="/api/transcribe": ws.signed_in(actor)
                         if path in ("/api/import","/api/normalize-snapshots"): ws.admin(actor)
@@ -387,6 +388,9 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200,result)
                 if user["email"]:
                     stack.enter_context(platforms.scope(db,user["id"]))
+                if path==content_studio.ROOT or path.startswith(content_studio.ROOT+"/"):
+                    with remake_store.using(connect):
+                        return content_studio.handle(self,db,user,path,params,body_json(raw) if raw else {},connect)
                 if path=="/api/remakes" or path.startswith("/api/remakes/"):
                     db.commit()
                     with remake_store.using(connect):
@@ -842,7 +846,7 @@ def main():
         threading.Thread(target=private.serve_forever,daemon=True).start()
     stop=threading.Event()
     threading.Thread(target=worker,args=(stop,),daemon=True).start()
-    for task in (remake_works.run_one,export_jobs.run_one,notifications.run_one,billing.retry_one):
+    for task in (remake_works.run_one,content_jobs.run_one,export_jobs.run_one,notifications.run_one,billing.retry_one):
         threading.Thread(target=job_worker,args=(stop,task),daemon=True).start()
     print(f"tikflowso  http://{args.host}:{httpd.server_address[1]}",flush=True)
     try: httpd.serve_forever()

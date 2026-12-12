@@ -1,0 +1,153 @@
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const { once } = require('node:events');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { createInterface } = require('node:readline');
+const { chromium } = require('playwright-core');
+
+const root = path.resolve(__dirname, '..');
+async function post(page, base, route, body) {
+  const response = await page.request.post(base + '/api/' + route, { data: body });
+  const result = await response.json();
+  assert.equal(response.status(), 200, route + ' ' + JSON.stringify(result));
+  return result;
+}
+
+async function verify(base, page) {
+  const errors = [];
+  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('response', (r) => {
+    if (r.status() >= 400) console.log(r.status(), r.url());
+  });
+  await post(page, base, 'register', {
+    email: 'studio@example.test',
+    name: '创作',
+    password: 'content-test-12345',
+  });
+  const product = {
+    date: '2026-11-14',
+    kind: 'products',
+    id: 'coat-01',
+    name: '外套',
+    market: 'US',
+    sales: 2,
+    gmv: 200,
+  };
+  const { source } = await post(page, base, 'import', { source: 'studio', rows: [product] });
+  await page.goto(
+    base +
+      '/#detail?' +
+      new URLSearchParams({
+        market: product.market,
+        kind: product.kind,
+        id: product.id,
+        date: product.date,
+        days: 1,
+        source,
+      }),
+  );
+  await page.locator('[data-create-content]').click();
+  const click = (id) =>
+    page
+      .locator('[data-do="' + id + '"]')
+      .first()
+      .click();
+  const field = (name) => page.locator('.ct [name="' + name + '"]');
+  try {
+    await field('product').waitFor();
+    assert.equal(await field('product').inputValue(), product.id);
+    assert.ok((await page.locator('[data-context]').textContent()).includes(source));
+    await field('sku').fill('coat-black');
+    await field('consent').check();
+    await field('rights').selectOption('export');
+    await field('files').setInputFiles(path.join(root, 'remake/resources/sample/example-0.jpg'));
+    await click('upload');
+    await page.locator('.ct-item').waitFor();
+    await click('save');
+    await page.getByText('已保存 v1').waitFor();
+    await page.reload();
+    await field('draft').selectOption({ index: 1 });
+    await click('open');
+    await page.locator('.ct-item').waitFor();
+    assert.equal(await field('sku').inputValue(), 'coat-black');
+    await field('scene').fill('室内\n室外');
+    await field('copies').fill('2');
+    await click('plan');
+    assert.equal(await page.locator('[data-row]').count(), 4);
+    await click('edit');
+    await page.locator('dialog.ct-modal canvas').waitFor();
+    await page.locator('dialog.ct-modal [name=copy]').fill('黑色外套');
+    await page.locator('[data-act=type]').click();
+    await page.locator('[data-act=save]').click();
+    await page.locator('dialog.ct-modal').waitFor({ state: 'detached' });
+    await click('inspect');
+    await page.locator('dialog.ct-modal [type=checkbox]').check();
+    await click('approved');
+    await page.locator('dialog.ct-modal').waitFor({ state: 'detached' });
+    await click('tab-gallery');
+    const dl = page.waitForEvent('download');
+    await click('export');
+    assert.equal((await dl).suggestedFilename(), 'tikflowso-content.zip');
+    await click('sequence');
+    await click('quote');
+    await click('confirm');
+    await page.locator('[data-do=result]').waitFor({ timeout: 20000 });
+    await click('result');
+    await page.locator('dialog.ct-modal video').waitFor();
+    await click('close');
+    await page.setViewportSize({ width: 390, height: 850 });
+    assert.ok(await page.locator('.ct').evaluate((el) => el.scrollWidth <= el.clientWidth + 1));
+    assert.deepEqual(errors, []);
+    console.log('PASS upload, draft reload, plan, edit, review, ZIP, local video, mobile layout');
+  } catch (e) {
+    console.error(errors, (await page.locator('body').innerText()).slice(-900));
+    throw e;
+  }
+}
+async function main() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tikflowso-content-'));
+  const db = path.join(dir, 'content.db');
+  const env = {
+    PATH: process.env.PATH,
+    PYTHONDONTWRITEBYTECODE: '1',
+    TIKFLOWSO_ENV_FILE: path.join(dir, 'empty.env'),
+  };
+  const server = spawn('python3', ['qa/split_stack.py', '--db', db, '--port', '0'], {
+    cwd: root,
+    env,
+    stdio: ['ignore', 'pipe', 'inherit'],
+  });
+  const exited = once(server, 'exit');
+  let browser;
+  try {
+    const lines = createInterface({ input: server.stdout });
+    const [ready] = await Promise.race([
+      once(lines, 'line'),
+      exited.then(([code]) => {
+        throw Error('Server exited: ' + code);
+      }),
+    ]);
+    lines.close();
+    assert.match(ready, /^tikflowso\s+http:\/\/127\.0\.0\.1:\d+$/);
+    const base = ready.trim().split(/\s+/).at(-1);
+    browser = await chromium.launch({ executablePath: process.env.CHROME_PATH });
+    const page = await browser.newPage({ locale: 'zh-CN' });
+    page.setDefaultTimeout(10000);
+    await verify(base, page);
+  } finally {
+    try {
+      await browser?.close();
+    } finally {
+      if (server.exitCode === null) server.kill();
+      await exited;
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exitCode = 1;
+});

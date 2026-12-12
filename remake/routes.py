@@ -3,7 +3,7 @@ import re
 from pathlib import Path
 
 import workspace as ws
-from . import works
+from . import works, video_edits
 
 
 def media(handler, raw, mime, filename=None):
@@ -68,6 +68,9 @@ def handle(handler, conn, user, path, params, data):
                              'tikflowso-remake.mp4' if slot=='final' and params.get('download') else None)
             else:
                 raise LookupError('素材不存在')
+        elif action == 'delivery':
+            ws.signed_in(user)
+            return media(handler,video_edits.deliver(project,ident,data),'application/zip','tikflowso-video.zip')
         elif action in works.STAGES:
             result = works.enqueue(conn,user,ident,action,data)
         elif action == 'save':

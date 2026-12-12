@@ -132,9 +132,10 @@ def workspace_budgets():
         return None, {}
 
 
-def managed_reservation(cfg, url, body, role):
+def managed_reservation(cfg, url, body, role, *, preview=False):
     """Private keys are billed to their owner. Shared keys keep the deployment's budget."""
     if cfg['owner']:
+        if preview: return None
         state = _current.get()
         if state:
             state['sent'] += 1
@@ -145,12 +146,12 @@ def managed_reservation(cfg, url, body, role):
              'speech': '0.10'}.get(role, '0')
     tariff = {'context_tokens': 32768, 'max_output_tokens': 8192, 'input_usd_per_million': 5,
               'output_usd_per_million': 20, 'fixed_usd': fixed}
-    return reserve(url, body, defaults=tariff, chat=role in ('text','vision'))
+    return reserve(url, body, defaults=tariff, chat=role in ('text','vision'), preview=preview)
 
 
-def reserve(url,body,*,defaults=None,chat=True):
+def reserve(url,body,*,defaults=None,chat=True,preview=False):
     from workspace import RequestError
-    if trusted_local(url): return None
+    if trusted_local(url): return 0 if preview else None
     state=_current.get()
     if not state: raise RequestError(503,"付费模型调用缺少预算账户")
     try:
@@ -173,6 +174,7 @@ def reserve(url,body,*,defaults=None,chat=True):
         limits=[micro(usd(config["platform_month_usd"])),micro(usd(config.get("workspace_limits",{}).get(str(state["owner"]),config["workspace_month_usd"])))]
     except (OSError,StopIteration,KeyError,TypeError,ValueError,InvalidOperation) as exc:
         raise RequestError(503,"管理员需为该端点和模型配置有效价格及预算") from exc
+    if preview: return maximum
     if chat: body["max_tokens"]=min(int(body.get("max_tokens",output_limit)),output_limit)
     month=datetime.now(timezone.utc).strftime("%Y-%m")
     with closing(state["connect"]()) as db, db:

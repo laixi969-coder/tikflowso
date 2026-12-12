@@ -94,6 +94,9 @@ def erase(db, uid, email):
         if refs and db_path and (sidecar := Path(db_path).with_suffix(".providers.json")).exists():
             from remake.platforms import credentials
             credentials(remove=refs,path=sidecar)
+    if has(db,"content_assets"):
+        from remake import content_store
+        content_store.erase(db,uid)
     if has(db,"video_remakes"):
         if has(db,"remake_jobs"):
             erase_remake_jobs(db, uid)

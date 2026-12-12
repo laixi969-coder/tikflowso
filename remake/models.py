@@ -10,7 +10,7 @@ import urllib.error
 import model_spend
 import vision
 import workspace as ws
-from . import motion as remake_motion, network, platforms
+from . import motion as remake_motion, network, platforms, video_edits
 from .store import db
 
 SHOT_FIELDS = ('title', 'purpose', 'camera', 'action', 'scene', 'dialogue', 'prompt')
@@ -89,14 +89,14 @@ def visual_prompt(shot):
     return '\n'.join([shot['scene'], shot['camera'], shot['action'], shot['prompt']])
 
 
-def keyframe(references, prompt):
+def keyframe(references, prompt, *, ratio="9:16"):
     cfg = platforms.require('wardrobe')
     name = cfg['model']
     if 'gpt-image' in name.lower():
         # Image edits accept multiple image[] form parts, unlike text-to-image generation.
         boundary = '----tikflowso-' + uuid.uuid4().hex
         files = []
-        for key, value in {'model':name, 'prompt':prompt, 'size':'1024x1536'}.items():
+        for key, value in {'model':name, 'prompt':prompt, 'size':('1024x1024' if ratio=='1:1' else '1536x1024' if ratio in ('4:3','16:9') else '1024x1536')}.items():
             files.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode())
         for i, image in enumerate(references):
             files.append(f'--{boundary}\r\nContent-Disposition: form-data; name="image[]"; filename="ref{i}.jpg"\r\nContent-Type: image/jpeg\r\n\r\n'.encode() + image + b'\r\n')
@@ -105,7 +105,7 @@ def keyframe(references, prompt):
                                  form=(b''.join(files),'multipart/form-data; boundary='+boundary))
     else:
         body = {'model':name,'prompt':prompt,'image':[inline('image/jpeg', ref) for ref in references],
-                'size':'1440x2560','response_format':'url','watermark':False}
+                'size':{'3:4':'1728x2304','4:3':'2304x1728','16:9':'2560x1440','1:1':'2048x2048'}.get(ratio,'1440x2560'),'response_format':'url','watermark':False}
         result = platforms.invoke(cfg,'images/generations',body,role='wardrobe',timeout=180)
     try:
         item = result['data'][0]
@@ -118,7 +118,7 @@ def keyframe(references, prompt):
     return raw, name
 
 
-def video_content(shot, approved_frame, actor, sound, scene_plate=None, motion=None, garment=None):
+def video_content(shot, approved_frame, actor, sound, scene_plate=None, motion=None, garment=None, changes=None, extras=None):
     voice = actor['voice_uri']
     if not voice and actor['voice']:
         mime = 'audio/wav' if actor['voice'][:4] == b'RIFF' else 'audio/mp3'
@@ -135,6 +135,7 @@ def video_content(shot, approved_frame, actor, sound, scene_plate=None, motion=N
     if garment:
         images.append(inline('image/jpeg',garment))
         guide += f'参考图{len(images)}提供服装商品的款式、面料和色彩，同一件服装须在本镜中保持一致，覆盖文字中的原衣着。'
+    override=video_edits.prompt(changes,images,{k:inline('image/jpeg',v) for k,v in (extras or {}).items()})
     spoken = ('以音频1为唯一音色参考，' if sound == 'actor' else '')
     spoken += ('用自然普通话说：' + json.dumps(shot['dialogue'], ensure_ascii=False)
                if sound != 'silent' and shot['dialogue'] else '本镜无对白。')
@@ -143,9 +144,9 @@ def video_content(shot, approved_frame, actor, sound, scene_plate=None, motion=N
     movement = shot.get('source_motion')
     if movement and movement['status'] == 'measured':
         guide += '原片运动参考：' + remake_motion.description(movement) + '。结合本镜的动作描述控制动幅。'
-    content = [{'type': 'text', 'text': guide + visual_prompt(shot) + '\n' + spoken +
+    content = [{'type': 'text', 'text': guide + visual_prompt(shot) + override + '\n' + spoken +
                 f' 在前 {shot["seconds"]:g} 秒完成动作和台词，此后保持收尾姿势。不要写入字幕或贴纸。'}]
-    role = 'reference_image' if certified or sound == 'actor' or motion or garment else 'first_frame'
+    role = 'reference_image' if certified or sound == 'actor' or motion or garment or len(images)>1 else 'first_frame'
     content += [{'type': 'image_url', 'image_url': {'url': img}, 'role': role} for img in images]
     if sound == 'actor':
         content.append({'type': 'audio_url', 'audio_url': {'url': voice}, 'role': 'reference_audio'})
@@ -154,11 +155,11 @@ def video_content(shot, approved_frame, actor, sound, scene_plate=None, motion=N
     return content
 
 
-def start_video(content, seconds, sound):
+def start_video(content, seconds, sound, *, ratio="9:16", resolution="720p"):
     cfg = platforms.require('video')
     billing = {}
     reply = platforms.invoke(cfg,'contents/generations/tasks',{'model':cfg['model'], 'content':content,
-        'duration':max(4,math.ceil(seconds)), 'ratio':'9:16', 'resolution':'720p','generate_audio':sound != 'silent',
+        'duration':max(4,math.ceil(seconds)), 'ratio':ratio, 'resolution':resolution,'generate_audio':sound != 'silent',
         'watermark':True},role='video',deferred=billing)
     ident = reply.get('id')
     if not isinstance(ident,str) or not re.fullmatch(r'[A-Za-z0-9_-]{1,160}',ident):

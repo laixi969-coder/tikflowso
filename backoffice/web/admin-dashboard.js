@@ -97,7 +97,7 @@ function productionCosts(costs, kind, esc) {
   const units = costs.units.filter(r => r.kind === kind);
   const total = units.find(r => r.model === null);
   const models = units.filter(r => r.model !== null);
-  const tabs = '<div class="ad-switch">' + [['film','成片'],['research','研究任务']].map(([key,title]) =>
+  const tabs = '<div class="ad-switch">' + [['film','成片'],['creative','素材制作'],['research','研究任务']].map(([key,title]) =>
     '<button type="button" data-output-kind="' + key + '" aria-pressed="' + (key === kind) + '">' + label(title) + '</button>').join('') + '</div>';
   const unitPrice = value => value === null ? '—' : money(value);
   const modelName = r => '<th scope="row" data-source-text>' + esc(r.model) + '</th>';
@@ -106,7 +106,7 @@ function productionCosts(costs, kind, esc) {
     const maximum = models.reduce((max,r) => Math.max(max,r.average || 0),0);
     const unitBar = price => price === null ? '—' : unitPrice(price) +
       '<span class="ad-unit-bar" aria-hidden="true"><i style="width:' + (maximum ? price / maximum * 100 : 0) + '%"></i></span>';
-    view = '<div class="ad-unit-overview"><div>' + label(kind === 'film' ? '平均每条成片' : '平均每次研究任务') +
+    view = '<div class="ad-unit-overview"><div>' + label(kind === 'film' ? '平均每条成片' : kind==='creative'?'平均每项素材制作':'平均每次研究任务') +
       '<strong>' + unitPrice(total.average) + '</strong></div><div>' + label('完整计量样本 / 成功产出') +
       '<strong>' + number(total.settled) + ' / ' + number(total.outputs) + '</strong></div></div>' +
       table(['模型','参与成功产出','完整计量样本','平均每份成本','已计量费用','待结算预留'], models.map(r => '<tr>' +
@@ -115,6 +115,7 @@ function productionCosts(costs, kind, esc) {
   view += '<p class="ad-note" data-ui-label>按 UTC 交付月统计，均值仅使用费用已完整计量的样本。每个模型仅计自身费用，平台均值按产出去重。</p>' +
     '<p class="ad-note" data-ui-label>' + (kind === 'film' ?
       '一条成片按一个成功保存的 MP4 版本计，包含该版本拆解、分镜、渲染及重试。复用素材仅计新增调用。' :
+      kind==='creative'?'按单项场景图、拍法分析或微动任务统计，不含本机编辑与合成。':
       '一次研究任务按一次成功的模型回答计，本地模板和云端失败后的本地回答单独处理。') + '</p>';
   const rows = costs.attempts.filter(r => r.kind === kind);
   const totals = rows.filter(r => r.model === null);
@@ -137,7 +138,7 @@ function productionCosts(costs, kind, esc) {
   }
   attempts += '<p class="ad-note" data-ui-label>按 UTC 尝试结束月统计。失败的重试同时计入两项合计，明细按互斥结果拆分。仅恢复轮询不会产生新的模型调用。</p>';
   return '<div class="ad-production">' + card('每条成功产出的成本', view, tabs) +
-    card(kind === 'film' ? '成片的失败与重试消耗' : '研究任务的失败与重试消耗', attempts) +
+    card(kind === 'film' ? '成片的失败与重试消耗' : kind==='creative'?'素材制作的失败与重试消耗':'研究任务的失败与重试消耗', attempts) +
     '<p class="ad-foot" data-ui-label>成本归因从启用后新建的作品版本和研究任务开始，历史未关联调用仅计入总消耗。</p></div>';
 }
 
