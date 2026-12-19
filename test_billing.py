@@ -62,6 +62,7 @@ class BillingTests(unittest.TestCase):
         billing.webhook(self.db, *self.event("evt_end", "cus_a", kind="customer.subscription.deleted"))
         billing.webhook(self.db, *self.event("evt_old", "cus_a", kind="customer.subscription.created"))
         self.assertEqual([r[0] for r in self.db.execute("SELECT plan FROM users ORDER BY id")], ["free", "free"])
+        self.assertEqual(self.db.execute("SELECT SUM(upgraded) FROM billing_events").fetchone()[0],1)
         self.assertEqual(self.remote.call_count, 3)
 
     def test_simultaneous_reconciliation_retries_atomically(self):

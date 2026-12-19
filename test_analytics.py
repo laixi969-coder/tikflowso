@@ -12,6 +12,13 @@ import research_decisions
 
 
 class SnapshotAnalyticsTests(unittest.TestCase):
+    def test_growth_rounds_from_minor_units_without_changing_sort_value(self):
+        self.assertEqual(analytics.period_growth(87142,59180),47.25)
+        self.assertEqual(analytics.display_growth(87142,59180),47.2)
+        self.assertEqual(analytics.display_growth(1999,2000),-0.1)
+        self.assertEqual(analytics.display_growth(2001,2000),0.1)
+        self.assertIsNone(analytics.display_growth(5,0))
+
     @classmethod
     def setUpClass(cls):
         cls.db = sqlite3.connect(":memory:")

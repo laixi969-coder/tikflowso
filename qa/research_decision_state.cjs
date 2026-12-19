@@ -34,3 +34,33 @@ test('redrawing a saved decision cannot duplicate pending saves or overwrite the
     assert.doesNotMatch(decisionForm(data,String),/type="submit" disabled/);
   }finally{globalThis.document=oldDocument;}
 });
+
+test('drafts stay inside the active session, product, window and source grant',async()=>{
+  const {checkDraftScope,rememberDraft,restoreDraft}=await import('../web/research-decisions.js');
+  const meta={draft_scope:'session-one',sources:[{id:'private'}]};
+  const fresh=(updates={})=>{
+    const data={draft_scope:meta.draft_scope,decision_evidence:{
+      product:'a',source:'private',date:'2026-11-19',days:7,market:'US',version:'first',...updates}};
+    restoreDraft(data);
+    return data;
+  };
+  checkDraftScope(meta);
+  const data=fresh();
+  data.decisionDraft='compare weekly units';
+  data.decisionRequest={reason:data.decisionDraft,key:'request-one'};
+  rememberDraft(data);
+  for(const other of [{product:'b'},{market:'GB'},{date:'2026-11-18'},{days:14},{source:'demo'}])
+    assert.equal(fresh(other).decisionDraft,undefined);
+  assert.equal(fresh().decisionDraft,data.decisionDraft);
+  const revised=fresh({version:'next'});
+  assert.equal(revised.changedVersion,'first');
+  assert.equal(revised.decisionRequest,undefined);
+  checkDraftScope({...meta,sources:[]});
+  checkDraftScope(meta);
+  assert.equal(fresh().decisionDraft,undefined);
+  rememberDraft(data);
+  checkDraftScope({...meta,draft_scope:'session-two'});
+  checkDraftScope(meta);
+  assert.equal(fresh().decisionDraft,undefined);
+  checkDraftScope({});
+});

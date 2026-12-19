@@ -7,7 +7,7 @@ const statuses = {
   queued: '排队中',
   running: '处理中',
   done: '已完成',
-  failed: '失败 · 额度已退',
+  failed: '失败',
   cancelled: '已取消',
   uncertain: '待核账',
   review: '待质检',
@@ -45,10 +45,28 @@ const btn = (id, name, primary = false) =>
 const fileTypes = 'image/png,image/jpeg,image/webp';
 
 export async function renderContent(root, c, { get, esc, download }) {
-  const me = await get('me');
+  const product = c.params.product_id || '';
+  const context = {source:c.source,market:c.market,date:c.date,days:c.days,product_id:product};
+  const [me,brief] = await Promise.all([get('me'),product ? get('product-brief?'+new URLSearchParams(context)) : null]);
+  const en=document.documentElement.lang==='en-US';
+  const t=(zh,english)=>en?english:zh;
+  const hint=brief?.category?.includes("数码") ? t("先拍桌面全景，再展示接口和佩戴或使用动作。","Start wide, then show a detail and how to use it.") :
+    t("先交代使用场景，再拍材质细节，最后用手持或实物对照交代尺寸。","Show the setting, a close-up of the finish and an object for scale.");
   if (me.guest) {
-    root.innerHTML =
-      '<section class="panel tf-panel"><h2>商品场景图与图文复刻</h2><p>登录后，从单张商品实拍或已授权的图文链接开始。</p><a class="btn primary" href="#account">登录或注册</a> <a class="btn" href="#creative?tool=remake">视频复刻示例</a></section>';
+    const signin=esc("#account?"+new URLSearchParams({resume:"content",...context}));
+    root.innerHTML=`<section class="panel brief-preview"><div>
+      <small>${esc(c.market)} · ${esc(c.date)} · ${esc(product)}</small>
+      <h2 data-source-text>${esc(brief?.name||t("商品场景图与图文复刻","Product images and galleries"))}</h2>
+      <h3>${t("拍摄建议","Shot ideas")}</h3><p>${esc(hint)}</p>
+      <p>${t("正式制作需确认款色和 SKU，提供有权使用的实拍图。榜单图仅供研究。","Confirm the SKU and supply a licensed product photo. Ranking thumbnails are for research only.")}</p>
+      <a class="btn primary" href="${signin}" data-resume-content>${t("登录后继续制作","Sign in to continue")}</a>
+      <a class="btn" href="#creative?tool=remake">${t("视频复刻示例","Try video remake")}</a></div>
+      <div><h3>${t("预计交付与额度","Output and quota")}</h3>
+      <p>${t("单张场景图 · 1 次生成","Single image · 1 generation")}</p>
+      <p>${t("三张商品图 · 3 次生成","Three images · 3 generations")}</p>
+      <p>${t("单张场景图与 3 秒静音微动 · 分两步，共 2 次生成","One image and a 3-second silent clip · 2 generations")}</p>
+      <small>${t("单款、每景一版。预览不扣额度。外部费用按服务商账单结算，正式提交前可核对报价。","One SKU, one version per scene. This preview is free. Check the quote before submitting. External providers bill separately.")}</small>
+      <p><a class="text-link" href="#plans">${t("比较套餐与额度","Compare plans")} →</a></p></div></section>`;
     return;
   }
   const api = (path, data) => get(base + (path ? '/' + path : ''), data);
@@ -75,12 +93,11 @@ export async function renderContent(root, c, { get, esc, download }) {
   const picked = () => selected.map(find).filter(Boolean);
   const images = () => assets().filter((a) => a.mime.startsWith('image/'));
   const scope = { source: c.params.product_id ? c.source : '', date: c.date, days: c.days };
-  const product = c.params.product_id || '';
   root.innerHTML = `<div class="ct">
     <div class="ct-line"><a class="tf-back" href="#creative">← AI 创作工具</a><a class="tf-back" href="#creative?tool=remake">视频链接与原片拆镜 →</a></div>
     <section class="panel tf-panel"><div class="ct-line"><h2>商品场景图与图文复刻</h2><div class="ct-line"><select aria-label="已存草稿" name="draft"></select>${btn('open', '打开') + btn('save', '保存方案') + btn('copy', '另存') + btn('removeDraft', '删除草稿')}</div></div>
-    <div class="tf-form ct-meta">${input('方案名称', 'title', product ? product + ' · 商品素材' : '灵感创作 · ' + new Date().toISOString().slice(0, 10), 'maxlength="150"') + select('目标市场', 'market', lib.markets, c.market) + input('平台', 'platform', c.market === 'CN' ? '抖音' : 'TikTok Shop') + input('商品 ID（可选）', 'product', product) + input('款色 / 尺码 / 临时 SKU', 'sku', '', 'maxlength="80"')}</div>
-    <p class="muted" data-context></p></section>
+    <div class="tf-form ct-meta">${input('方案名称', 'title', product ? brief.name.slice(0,120) + ' · 商品素材' : '灵感创作 · ' + new Date().toISOString().slice(0, 10), 'maxlength="150"') + select('目标市场', 'market', lib.markets, c.market) + input('平台', 'platform', c.market === 'CN' ? '抖音' : 'TikTok Shop') + input('商品 ID（可选）', 'product', product) + input('款色 / 尺码 / 临时 SKU', 'sku', '', 'maxlength="80"')}</div>
+    <p class="muted" data-context></p><aside data-shot-hint hidden></aside></section>
     <output class="ct-message" role="status"></output>
     <div class="ct-layout">
     <section class="panel tf-panel">
@@ -192,6 +209,9 @@ export async function renderContent(root, c, { get, esc, download }) {
         scope.days +
         ' 天。榜单图片只作研究参考，请上传有权使用的实物。'
       : '可先保存方案。无需参考视频，制作记录不会写入销量或 GMV。';
+    const tip=q('[data-shot-hint]');
+    tip.hidden=!brief || val('product')!==product || val('market')!==c.market || scope.source!==c.source;
+    tip.textContent=tip.hidden ? '' : brief.name+' · '+hint;
     field('draft').innerHTML =
       '<option value="">已存草稿</option>' +
       lib.drafts
@@ -259,7 +279,8 @@ export async function renderContent(root, c, { get, esc, download }) {
         .map(
           (t) => `<article class="ct-task" data-id="${t.id}">
       <div><b>${esc(t.spec.name)} · ${kinds[t.spec.kind]}</b><p>${esc(statuses[t.state])} · ${esc(t.spec.provider.label)} ${t.metered != null ? '· 已计 ' + cost(t.metered) + ' / 待结 ' + cost(t.pending) : ''}</p>
-      <small>${esc(t.message)}</small></div><div class="ct-line">
+      <small>${esc(t.message)}</small>
+      ${t.state==='failed' && t.period ? '<p>次数已退回 '+esc(t.period)+'，外部费用需另核对。'+(t.resumable?'续查已提交的原任务，避免重复提交。':'请先修正问题，再重新核价。')+'</p>':''}</div><div class="ct-line">
       ${t.output && find(t.output) ? btn('result', '对照与审核', true) : ''}
       ${t.state === 'queued' && !t.resumable ? btn('cancel', '取消') : ''}
       ${t.state === 'uncertain' ? btn('settle', '已核对账单') : ''}
@@ -299,7 +320,7 @@ export async function renderContent(root, c, { get, esc, download }) {
     const originals = a.parents.map(find).filter(Boolean);
     d.innerHTML = `<div class="ct-line"><h2>${esc(a.name)}</h2>${btn('close', '关闭')}</div>
       <div class="ct-compare">${[...originals, a].map((x) => `<figure>${thumb(x)}<figcaption>${esc(x.name)} · ${line(x)}</figcaption></figure>`).join('')}</div>
-      <p>${esc([a.market, m.platform, m.product, m.origin, m.page ? '第 ' + m.page + ' 页' : '', m.scene, a.exported ? '已导出 ' + new Date(a.exported * 1000).toLocaleString() : '', m.provider?.label, m.work ? '源作品 ' + m.work + ' v' + m.revision : '', a.expires ? '授权至 ' + a.expires : ''].filter(Boolean).join(' · '))}</p>
+      <p>${esc([a.market, m.platform, m.product, m.origin, m.page ? '第 ' + m.page + ' 页' : '', m.scene, a.exported ? '首次导出 ' + new Date(a.exported * 1000).toLocaleString() : '', m.provider?.label, m.work ? '源作品 ' + m.work + ' v' + m.revision : '', a.expires ? '授权至 ' + a.expires : ''].filter(Boolean).join(' · '))}</p>
       <details><summary>制作记录与文件指纹</summary><p>${esc(m.prompt)}</p><code>${esc(a.digest)}</code></details>
       <div class="tf-form"><label>质检备注<input maxlength="500" value="${esc(m.note)}"></label>
       <label class="ct-check"><input type="checkbox">已核验款色、数量、细节、品牌、肖像和授权范围，视频已检查首中尾帧</label></div>
@@ -497,6 +518,7 @@ export async function renderContent(root, c, { get, esc, download }) {
   }
   async function quotation() {
     const items = [...planBox.querySelectorAll('[data-row]:checked')].map((f) => rows[Number(f.dataset.row)]);
+    if (!items.length) throw Error('请先选择制作项目');
     const response = await api('quotes', { items });
     if (
       !q('[data-cost]') ||
@@ -508,11 +530,21 @@ export async function renderContent(root, c, { get, esc, download }) {
       return;
     quote = response;
     const providers = quote.items.map((i) => i.provider);
+    const shortfall=quote.quota-quote.remaining;
+    const reserved=providers.reduce((sum,p)=>sum+(p.reserve??0),0);
+    const budget=quote.quota>0 ? '<p>共享平台预留上限合计 '+cost(reserved)+
+      (providers.some(p=>p.reserve==null)?'，另有个人平台费用未知':'')+'。</p>' : '';
+    const sending=quote.items.filter(i=>['still','analyse','motion'].includes(i.kind));
+    const info=sending.length ? '仅在确认后发送所选素材与提示词。个人平台由个人账户结算，共享平台计入工作区预算。预留不等于实付，最终以服务商账单为准。失败退回工作区次数，外部费用需另核对。' :
+      '本机合成，不向模型平台发送素材，不占生成次数。';
+    const reduce=quote.remaining>0 && quote.items.length>1 ? btn('limit-one','仅试第一项并重新报价') : '';
     q('[data-cost]').innerHTML =
-      `<p>${quote.items.length} 项 · 消耗 ${quote.quota} 次生成额度（剩余 ${quote.remaining} 次） · ${providers.some((p) => p.reserve == null) ? '含个人平台，费用未知' : '共享预留上限 ' + cost(providers.reduce((v, p) => v + p.reserve, 0))}</p>
-      ${[...new Set(providers.map((p) => p.label + ' · 每项 ' + cost(p.reserve)))].map((s) => `<p>${esc(s)}</p>`).join('')}
-      <small>报价有效 15 分钟。云端任务会把选中素材和提示词发送到所示平台，最终费用按实际账单结算。</small>
-      ${quote.remaining < quote.quota ? '当前额度不足，请减少任务数量' : btn('confirm', '确认并开始处理', true)}`;
+      `<h3>提交前确认 · ${quote.items.length} 项</h3>
+      <p>本次使用 ${quote.quota} 次，当前剩余 ${quote.remaining} 次${shortfall>0?'，还差 '+shortfall+' 次':'，完成后剩余 '+(-shortfall)+' 次'}。</p>
+      ${budget}
+      ${[...new Set(providers.map(p=>p.label+' · '+(p.reserve==null?'外部费用未知':'每项预留上限 '+cost(p.reserve))))].map(s=>`<p>${esc(s)}</p>`).join('')}
+      <small>报价有效 15 分钟。${info}</small>
+      <div class="ct-line">${shortfall>0?reduce+'<a class="btn" target="_blank" rel="noopener" href="#plans">比较套餐与额度</a>':btn('confirm','确认并开始处理',true)}</div>`;
   }
 
   const savedFields =
@@ -755,6 +787,13 @@ export async function renderContent(root, c, { get, esc, download }) {
     if (['pick', 'all', 'clear', 'up', 'down'].includes(action)) return library();
     if (['plan', 'analyse', 'sequence', 'motion', 'place'].includes(action))
       return preview(plan(action === 'plan' ? 'still' : action));
+    if (action === 'limit-one') {
+      const selected=planBox.querySelectorAll('[data-row]:checked');
+      selected.forEach((el,i)=>el.checked=i===0);
+      quote=null;
+      q('[data-cost]').replaceChildren();
+      return quotation();
+    }
     if (action === 'quote') return quotation();
     if (action === 'confirm') {
       if (!quote) throw Error('请重新报价');
@@ -814,6 +853,7 @@ export async function renderContent(root, c, { get, esc, download }) {
       field('consent').checked = false;
       library();
     }
+    if (f === field('product')) library();
     if (f === field('category')) setup();
     if (f === field('swap') && f.checked) field('batch').checked = false;
     if (f === field('batch') && f.checked) field('swap').checked = false;

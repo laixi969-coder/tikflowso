@@ -33,9 +33,14 @@ def row_for(c, project, ident):
 
 def last_task(c, row):
     if row['task_id']:
-        task = c.execute('SELECT id,kind,state,error,result FROM remake_jobs WHERE id=?', (row['task_id'],)).fetchone()
+        task = c.execute('SELECT id,kind,state,error,result,period FROM remake_jobs WHERE id=?', (row['task_id'],)).fetchone()
         if task:
-            return {**dict(task), 'result': json.loads(task['result'] or '{}')}
+            result = json.loads(task['result'] or '{}')
+            if task["state"]=="FAILED" and task["kind"]=="render":
+                clips,handles=c.execute("""SELECT COUNT(clip),COUNT(CASE WHEN clip IS NULL THEN handle END)
+                    FROM remake_segments WHERE remake_id=?""",(row["id"],)).fetchone()
+                result.update(saved_clips=clips,pending_handles=handles)
+            return {**dict(task), 'result': result}
     return None
 
 

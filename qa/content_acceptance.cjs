@@ -76,6 +76,27 @@ async function verify(base, page) {
     await field('copies').fill('2');
     await click('plan');
     assert.equal(await page.locator('[data-row]').count(), 4);
+    // Exercise quota reduction without contacting a provider or submitting a paid job.
+    const quotes=[];
+    const route='**/api/content-remakes/quotes';
+    await page.route(route,async request=>{
+      const {items}=request.request().postDataJSON();
+      quotes.push(items.length);
+      await request.fulfill({json:{id:'preview-only',remaining:1,quota:items.length,
+        items:items.map(i=>({...i,provider:{label:'个人 · example.invalid',reserve:null}}))}});
+    });
+    await click('quote');
+    await page.locator('[data-do=limit-one]').waitFor();
+    assert.equal(await page.locator('[data-do=confirm]').count(),0);
+    assert.match(await page.locator('[data-cost]').textContent(),/还差 3 次/);
+    await click('limit-one');
+    await page.locator('[data-do=confirm]').waitFor();
+    assert.deepEqual(quotes,[4,1]);
+    assert.equal(await page.locator('[data-row]:checked').count(),1);
+    assert.match(await page.locator('[data-cost]').textContent(),/外部费用未知/);
+    await page.locator('[data-row]').first().uncheck();
+    assert.equal(await page.locator('[data-do=confirm]').count(),0);
+    await page.unroute(route);
     await click('edit');
     await page.locator('dialog.ct-modal canvas').waitFor();
     await page.locator('dialog.ct-modal [name=copy]').fill('黑色外套');
@@ -92,6 +113,8 @@ async function verify(base, page) {
     assert.equal((await dl).suggestedFilename(), 'tikflowso-content.zip');
     await click('sequence');
     await click('quote');
+    await page.locator('[data-do=confirm]').waitFor();
+    assert.match(await page.locator('[data-cost]').textContent(),/本机合成，不向模型平台发送/);
     await click('confirm');
     await page.locator('[data-do=result]').waitFor({ timeout: 20000 });
     await click('result');

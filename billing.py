@@ -40,6 +40,9 @@ def init(db):
             processed_at INTEGER NOT NULL
         );
     """)
+    if "upgraded" not in {r[1] for r in db.execute("PRAGMA table_info(billing_events)")}:
+        db.execute("ALTER TABLE billing_events ADD COLUMN upgraded INTEGER")
+    db.execute("CREATE INDEX IF NOT EXISTS billing_upgrades ON billing_events(user_id,processed_at) WHERE upgraded=1")
 
 
 def _prices():
@@ -287,7 +290,7 @@ def apply_event(db,event):
     plan, _ = _subscriptions(customer)
     uid = rec["user_id"]
     with db:
-        inserted = db.execute("INSERT INTO billing_events VALUES (?,?,?) ON CONFLICT(event_id) DO NOTHING",
+        inserted = db.execute("INSERT INTO billing_events(event_id,user_id,processed_at) VALUES (?,?,?) ON CONFLICT(event_id) DO NOTHING",
                               (event_id, uid, int(time.time())))
         if not inserted.rowcount:
             return {"duplicate": True}
@@ -298,6 +301,10 @@ def apply_event(db,event):
         if kind == "checkout.session.completed":
             db.execute("UPDATE billing_customers SET session_id=NULL,checkout_plan=NULL,checkout_key=NULL "
                        "WHERE user_id=? AND session_id=?", (uid, obj.get("id")))
+        # Only a verified entitlement increase, never a checkout visit or duplicate notification.
+        before=db.execute("SELECT plan FROM users WHERE id=?",(uid,)).fetchone()[0]
+        upgrade=(before=="free" and plan in ("pro","team")) or (before=="pro" and plan=="team")
+        db.execute("UPDATE billing_events SET upgraded=? WHERE event_id=?",(int(upgrade),event_id))
         db.execute("UPDATE users SET plan=? WHERE id=?", (plan, uid))
         if plan!="team":
             db.execute("UPDATE users SET owner=NULL WHERE owner=?",(uid,))

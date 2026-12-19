@@ -260,7 +260,10 @@ class RemakeTests(unittest.TestCase):
         self.conn.commit()
         with patch.object(works.models,'video_result',side_effect=ValueError('超时')):
             works.run_one(self.connect)
-        self.assertEqual(works.detail(1,ident)['task']['state'],'FAILED')
+        failed=works.detail(1,ident)['task']
+        self.assertEqual(failed['state'],'FAILED')
+        self.assertTrue(failed['period'])
+        self.assertEqual((failed['result']['saved_clips'],failed['result']['pending_handles']),(0,1))
         works.enqueue(self.conn,self.user,ident,'render',args)
         self.conn.commit()
         work=finish('complete')

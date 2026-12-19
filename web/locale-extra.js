@@ -1,5 +1,18 @@
 // Additional interface copy for tools, imports and platform administration.
 export default {
+  "个人试用，完成选品与单张试做":"Explore products and try a single asset.",
+  "高频制作，扩展监控与导出":"Create frequently with larger monitoring and export limits.",
+  "多人复核，共享工作区与额度":"Review as a team with a shared workspace and quota.",
+  "本月剩余生成次数":"Generations left this month", "查看订阅选项":"Review subscription",
+  "云端场景图按任务占用次数，视频复刻分阶段计次。外部服务费用另计。":"Cloud images use quota per task, video remakes per stage. Provider charges are separate.",
+  "登录后继续制作商品素材":"Sign in to continue creating product assets",
+  "目前没有样例":"No examples available", "当前市场和时间范围内没有此商品":"Product not found for this period and market",
+  "产品介绍":"Overview", "进入工作台":"Open workspace", "选品与市场":"Products & markets",
+  "达人与店铺":"Creators & shops", "研究与创作":"Research & creation", "服务与管理":"Services",
+  "成交额榜":"GMV ranking", "销量榜":"Unit sales", "增幅榜":"Growth ranking",
+  "继续研究":"Continue research", "查看选品判断":"Review decisions",
+  "按成交额选品":"Compare by GMV", "按销量选品":"Compare by units",
+  "工作区已变更，请刷新商品详情":"Workspace changed. Reload product details.",
   "使用两步验证": "Use two-step verification",
   "动态码或恢复码": "Authenticator or recovery code",
   "运营后台": "Operations console",
@@ -236,7 +249,8 @@ export default {
   "同步对照播放":"Play in sync","原片与成片":"Reference and result","下载 MP4":"Download MP4","下载分镜包":"Download storyboard",
   "用这套分镜做新版本":"Create a variation","删除作品":"Delete remake","逐镜运动对照":"Compare shot movement",
 
-  "选品判断":"Product decision","本期":"This period","上期":"Previous period","环比":"Period change",
+  "直播间分析与场次对比":"Live room analysis and comparison",
+  "选品工作台":"Product research", "写下判断":"Write decision", "选品判断":"Product decision","本期":"This period","上期":"Previous period","环比":"Period change",
   "入选或暂缓的理由":"Reason to shortlist or defer","保存选品判断":"Save product decision",
   "查看已保存的判断":"View saved decisions","选品判断已保存":"Product decision saved",
   "已保存的选品判断":"Saved product decisions","保存时的依据":"Evidence at the time of saving",

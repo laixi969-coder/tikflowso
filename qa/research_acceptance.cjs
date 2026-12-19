@@ -73,6 +73,15 @@ async function checkDecision(page, base, upload, rows) {
   const last = rows.find(row => row.id === 'p21' && row.date === cutoff);
   await upload([{ ...last, sales: 9, gmv: 36 }, { ...last, date: statDay(21), sales: 90, gmv: 360 }]);
 
+  await form.locator('button[type=submit]').click();
+  await form.locator('[data-refresh-decision]').click();
+  const reviewed=form.locator('[data-reviewed]');
+  await reviewed.waitFor();
+  assert.equal(await form.locator('[name=reason]').inputValue(),'暂缓，等待补充样本。');
+  assert.equal(await reviewed.evaluate(el=>el.checkValidity()),false);
+  await reviewed.check();
+  assert.equal(await reviewed.evaluate(el=>el.checkValidity()),true);
+
   // Reopen from a fresh session, with a corrected fact and a newer reporting week in the same source.
   const context = await page.context().browser().newContext({ locale: 'zh-CN' });
   try {
@@ -89,12 +98,94 @@ async function checkDecision(page, base, upload, rows) {
     await record.locator('[data-compare-decision]').click();
     const current = record.locator('[data-current-decision]');
     await current.getByText('依据已更新').waitFor();
+    assert.match(await current.locator('[data-market-risk]').textContent(),/有差异 1 天/);
     assert.equal(await current.locator('tbody tr').first().locator('td').first().textContent(), '57');
     assert.equal(await saved.locator('td').first().textContent(), '56');
     console.log('PASS compare periods, save reasoning, reopen in a new session after revision, and retain original evidence');
   } finally {
     await context.close();
   }
+}
+
+async function firstVisit(base, browser) {
+  const page=await browser.newPage({ locale:'zh-CN', viewport:{width:1440,height:960} });
+  page.setDefaultTimeout(8000);
+  const errors=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  const usage=async()=> (await (await page.request.get(base+'/api/me')).json()).usage;
+  const capture=async name=>{
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    if(name==='selection-mobile')await page.waitForFunction(()=>document.querySelector('#sidebar').getBoundingClientRect().right<=1);
+    if(process.env.QA_SCREENSHOTS)await page.screenshot({path:path.join(process.env.QA_SCREENSHOTS,name+'.png')});
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),name+' layout overflow');
+  };
+  try {
+    await page.goto(base+'/');
+    const sample=page.locator('.sample-product');
+    await sample.waitFor();
+    assert.match(await sample.textContent(),/p02/);
+    await capture('welcome');
+    await page.locator('.welcome-tabs [href*="sales"]').click();
+    await sample.filter({hasText:'p08'}).waitFor();
+    assert.match(await sample.textContent(),/47\.2%/);
+    assert.match(await page.locator('[data-decision-comparison]').textContent(),/47\.2%/);
+    await page.setViewportSize({width:390,height:844});
+    await capture('welcome-mobile');
+    assert.equal((await usage()).detail_views||0,0);
+    await page.setViewportSize({width:1440,height:960});
+    await page.locator('[data-sample-open]').click();
+    const current=id=>page.locator('.candidate[aria-current][href*="id='+id+'"]');
+    await current('p08').waitFor();
+    assert.match(await page.locator('.detail-stats').first().textContent(),/47\.2%/);
+    assert.match(await page.locator('[data-market-risk]').textContent(),/未核验 7 天/);
+    await capture('selection');
+    await page.locator('.candidate[href*="id=p02"]').click();
+    await current('p02').waitFor();
+    await page.locator('[data-reason-prefix]').first().click();
+    const reason=page.locator('#research-decision textarea');
+    assert.match(await reason.inputValue(),/17,248\.00/);
+    const text='跟进耳机，先核对关联视频。';
+    await reason.fill(text);
+    await page.locator('[data-decision-panel] details:not(.evidence-help) summary').click();
+    await page.locator('[data-decision-panel] a[href*="kind=videos"]').first().click();
+    await page.locator('.fact-panel').waitFor();
+    await page.goBack();
+    await current('p02').waitFor();
+    assert.equal(await reason.inputValue(),text);
+    await page.setViewportSize({width:390,height:844});
+    await page.locator('[data-write-decision]').click();
+    assert.equal(await reason.inputValue(),text);
+    assert.equal(await page.locator('.candidates details').evaluate(el=>el.open),false);
+    await capture('selection-mobile');
+    assert.ok(await page.locator('[data-decision-comparison]').evaluate(el=>el.scrollWidth<=el.parentElement.clientWidth+1));
+    await page.locator('#research-decision button[type=submit]').click();
+    await page.locator('#research-decision output').getByText('选品判断已保存').waitFor();
+    await page.goto(base+'/');
+    await page.locator('.board-start a[href*="id=p02"]').waitFor();
+    await capture('return-mobile');
+    await page.locator('.board-start a[href*="id=p02"]').click();
+    await page.locator('[data-create-content]').click();
+    await page.locator('[data-resume-content]').waitFor();
+    assert.match(await page.locator('.brief-preview').textContent(),/p02/);
+    await capture('brief-mobile');
+    await page.locator('[data-resume-content]').click();
+    const register=page.locator('[data-action=register]');
+    await register.locator('[name=name]').fill('体验测试');
+    await register.locator('[name=email]').fill('demo-creative@test.invalid');
+    await register.locator('[name=password]').fill('local-test-12345');
+    await register.locator('button').click();
+    await page.locator('.ct [data-shot-hint]').waitFor();
+    assert.equal(await page.locator('.ct [name=product]').inputValue(),'p02');
+    assert.equal((await usage()).generation||0,0);
+    await page.goto(base+'/#plans');
+    await page.locator('.plan-options').waitFor();
+    await capture('plans-mobile');
+    assert.deepEqual(errors,[]);
+    console.log('PASS public demo, exact growth, candidates, video draft, phone, return visit and account resume');
+  } catch(e) {
+    console.error(page.url(),errors,(await page.locator('body').innerText()).slice(-550));
+    throw e;
+  } finally { await page.context().close(); }
 }
 
 async function verify(base, page, dir, db, env) {
@@ -125,7 +216,18 @@ async function verify(base, page, dir, db, env) {
   await page.goto(ranking());
   await page.locator('[data-source-reconciliation][data-matched="12"][data-missing="1"][data-mismatch="1"]').waitFor();
   assert.ok((await page.locator('[data-source-reconciliation]').textContent()).includes(shop));
+  const before=await (await page.request.get(base+'/api/detail?'+scope+'&kind=products&id=p21')).json();
+  assert.equal(before.market_reconciliation.counts.missing,1);
+  assert.equal(before.market_reconciliation.counts.mismatch,1);
+  await upload(rows.filter(row=>row.date===statDay(9)));
+  const snapshot=async()=> (await page.request.get(base+'/api/detail?'+scope+'&kind=products&id=p21')).json();
+  const valid=await snapshot();
+  assert.equal(valid.decision_evidence.current.covered_days,14);
+  assert.equal(valid.market_reconciliation.counts.mismatch,1);
   await upload(rows.filter(omitted));
+  const repaired=await snapshot();
+  assert.equal(repaired.market_reconciliation.counts.matched,14);
+  assert.equal(repaired.decision_evidence.version,valid.decision_evidence.version);
   await upload(rows);
   await page.reload();
   await page.locator('[data-source-reconciliation][data-matched="14"][data-unverified="0"]').waitFor();
@@ -180,6 +282,14 @@ async function verify(base, page, dir, db, env) {
   const cohort = page.locator('[data-weekly-research] [data-cohort=imported]');
   await cohort.waitFor();
   assert.deepEqual((await cohort.locator('td').allTextContents()).slice(-3), ['1', '1', '100%']);
+  const outcomes=page.locator('[data-weekly-outcomes] [data-cohort=imported]');
+  const cells=await outcomes.locator('td').allTextContents();
+  assert.deepEqual(cells.slice(1,5),['1 / 1 · 100%','1','—','0 / 1 · 0%']);
+  assert.match(cells[5],/^\d+ 秒$/);
+  const visitors=page.locator('[data-weekly-entries] [data-cohort=home]');
+  assert.deepEqual((await visitors.locator('td').allTextContents()).slice(1),['1','1 / 1 · 100%','0 / 1 · 0%','0 / 1 · 0%']);
+  const creative=page.locator('[data-weekly-creation] [data-cohort=demo]');
+  assert.deepEqual((await creative.locator('td').allTextContents()).slice(1),['1 / 1 · 100%','1','0 / 1 · 0%','—','—','—']);
   console.log('PASS five-minute completion appears in the imported-source weekly report');
   const precise = {market:'US',kind:'products',id:'high',name:'高金额合成样本',sales:4,gmv:'99999999999999.01',date:cutoff};
   const precisionSource = await post(page,base,'import',{source:'precision',rows:[precise]});
@@ -216,6 +326,7 @@ async function main() {
     browser = await chromium.launch({ executablePath: process.env.CHROME_PATH });
     const page = await browser.newPage({ locale: 'zh-CN' });
     page.setDefaultTimeout(10000);
+    await firstVisit(base,browser);
     await verify(base, page, dir, db, env);
   } finally {
     try {

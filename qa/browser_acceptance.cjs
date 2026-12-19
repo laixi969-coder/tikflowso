@@ -124,6 +124,7 @@ async function main(){
     await page.locator('.live-analysis').first().waitFor();
     await go(boardPage);
     const inline=page.locator('.board-live'), secondRoom=inline.locator('[data-board-room]').nth(1);
+    await page.locator('.live-fold:not([open])>summary').click();
     const chosen=await secondRoom.getAttribute('data-board-room');
     await secondRoom.click();
     await inline.locator('[data-preview-room="'+chosen+'"]').waitFor();
@@ -140,6 +141,7 @@ async function main(){
     await similarRoom.click();
     await page.locator('.live-analysis').first().waitFor();
     await go('#dashboard?market=JP&source=demo&days=7&date=2026-11-15');
+    await page.locator('.live-fold>summary').click();
     await page.locator('.board-live').getByText('所选市场与日期没有直播场次').waitFor();
     await go(boardPage);await page.locator('.board-ranking').first().waitFor();
     const category=await page.locator('[data-field=category] option').nth(1).getAttribute('value');

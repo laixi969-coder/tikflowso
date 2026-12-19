@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS content_jobs(
  spec TEXT NOT NULL, state TEXT NOT NULL, period TEXT, handle TEXT, output TEXT,
  message TEXT, created INTEGER NOT NULL, attempt INTEGER);
 CREATE INDEX IF NOT EXISTS content_queue ON content_jobs(state,created);
+CREATE INDEX IF NOT EXISTS content_by_date ON content_jobs(created);
 CREATE INDEX IF NOT EXISTS content_history ON content_jobs(owner,created);
 """
 

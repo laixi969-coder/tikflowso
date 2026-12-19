@@ -5,6 +5,7 @@ import json
 
 import analytics
 import research_usage
+import source_reconciliation
 import workspace as ws
 
 
@@ -16,7 +17,10 @@ def init(db):
           reason TEXT NOT NULL, evidence TEXT NOT NULL, UNIQUE(owner,author,request_key)
         );
         CREATE INDEX IF NOT EXISTS decisions_by_workspace ON research_decisions(owner,id);
+        CREATE INDEX IF NOT EXISTS decisions_by_date ON research_decisions(created,owner);
     """)
+    if "reviewed" not in {r[1] for r in db.execute("PRAGMA table_info(research_decisions)")}:
+        db.execute("ALTER TABLE research_decisions ADD COLUMN reviewed INTEGER")
 
 
 def totals(rows):
@@ -77,10 +81,11 @@ def save(db, user, data):
     snapshot = evidence(db, scope, product)
     if snapshot["version"] != version:
         raise ws.RequestError(409, "数据已修订，请刷新商品详情并核对后再保存")
+    stamp = ws.now()
     row = db.execute("""INSERT INTO research_decisions(owner,author,request_key,source,created,reason,evidence)
-        VALUES(?,?,?,?,?,?,?)""", (owner,user["id"],request_key,source,ws.now(),reason,
+        VALUES(?,?,?,?,?,?,?)""", (owner,user["id"],request_key,source,stamp,reason,
                                   json.dumps(snapshot,ensure_ascii=False)))
-    research_usage.record(db, owner, scope, "save", product)
+    research_usage.record(db, owner, scope, "decision", product, stamp)
     return {"id": row.lastrowid}
 
 
@@ -88,7 +93,7 @@ def read(db, user, params):
     owner = ws.workspace(user)
     allowed = f"owner=? AND source IN ({analytics.source_policy.VISIBLE})"
     if not db.in_transaction:
-        db.execute("BEGIN")
+        db.execute("BEGIN IMMEDIATE" if "id" in params and params.get("saved")!="1" else "BEGIN")
     if "id" in params:
         decision = analytics.int_param(params, "id", 1, 2**63-1)
         row = db.execute(f"SELECT id,created,reason,evidence FROM research_decisions WHERE {allowed} AND id=?",
@@ -102,7 +107,20 @@ def read(db, user, params):
             latest = evidence(db, analytics.scope_for(db,stored), stored["product"])
         except LookupError:
             latest = None
-        return {"current": latest, "changed": not latest or latest["version"] != stored["version"]}
+        # Only an explicit comparison on another UTC day counts. Downloads and dashboard reads do not.
+        stamp=ws.now()
+        if stamp//86400 > row["created"]//86400:
+            db.execute("UPDATE research_decisions SET reviewed=? WHERE id=? AND reviewed IS NULL", (stamp,decision))
+        return {"current":latest, "changed":not latest or latest["version"]!=stored["version"],
+                "market_reconciliation":source_reconciliation.summary(db,stored)}
+    if params.get("latest")=="1":
+        row = db.execute(f"SELECT evidence FROM research_decisions WHERE {allowed} ORDER BY id DESC LIMIT 1",
+                         (owner,owner)).fetchone()
+        if not row:
+            return {"items":[]}
+        snapshot=json.loads(row["evidence"])
+        fields=("source","market","date","days","product","name")
+        return {"items":[{"evidence":{key:snapshot[key] for key in fields}}]}
     before = analytics.int_param(params, "before", 2**63-1, 2**63-1)
     rows = db.execute(f"""SELECT id,created,reason,evidence FROM research_decisions
         WHERE {allowed} AND id<? ORDER BY id DESC LIMIT 21""", (owner,owner,before)).fetchall()

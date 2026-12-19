@@ -585,6 +585,15 @@ def period_growth(current, previous):
     return round((current - previous) / previous * 100, 2)
 
 
+def display_growth(current, previous):
+    """Round once from minor units to one decimal, matching decision evidence."""
+    if not previous or current is None:
+        return None
+    delta = current - previous
+    tenths = (abs(delta) * 1000 + previous // 2) // previous
+    return (-tenths if delta < 0 else tenths) / 10
+
+
 def average_cents(amount, sales):
     # Round once at the cent, using the same ties-to-even rule for all product evidence.
     whole, remainder = divmod(amount, sales)
@@ -640,6 +649,7 @@ def iter_rows(db, s, *, kind=None):
         yield {**data, **exact_amounts(gmv=units,price=price,avg_price=average),
                     "gmv":units/100, "price":price/100 if price is not None else None,
                     "avg_price":average/100 if average is not None else None,
+                    "growth_display":display_growth(units,previous) if covered==prior_days==s["days"] else None,
                     "growth":period_growth(units,previous) if covered==prior_days==s["days"] else None,
                     "follower_growth":follower_change, "covered_days":covered}
 

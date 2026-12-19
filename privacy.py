@@ -105,6 +105,8 @@ def erase(db, uid, email):
         remove("video_remakes","project_id=?",one)
         remove("remake_actors","project_id=?",one)
     remove("export_jobs","owner=? OR uid=?",(uid,uid))
+    remove("research_entries","actor=?",one)
+    remove("research_previews","actor=? OR owner=?",(uid,uid))
     remove("research_decisions","owner=? OR author=?",(uid,uid))
     for table in ("favorites","ranking_presets","saved_topics","creator_contacts","monitors","alerts",
                   "api_minutes","partner_library","notification_preferences","research_permissions","research_runs",
@@ -129,7 +131,7 @@ def erase(db, uid, email):
             sources=[r[0] for r in db.execute("SELECT id FROM analytics_sources WHERE id GLOB ?",(f"ws-{uid}-*",))]
         for source in sources:
             for table in ("source_baselines","snapshot_revisions","stream_points","analytics_daily","analytics_entities","feed_contracts",
-                          "feed_arrivals","feed_items","research_permissions","research_runs","research_details","research_decisions"):
+                          "feed_arrivals","feed_items","research_permissions","research_runs","research_details","research_decisions","research_previews"):
                 remove(table,"source=?",(source,))
             remove("analytics_sources","id=?",(source,))
             remove("source_policy","source=?",(source,))

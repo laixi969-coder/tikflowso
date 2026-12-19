@@ -227,13 +227,20 @@ class WorkflowTests(unittest.TestCase):
         source = self.call(owner,"/api/import",batch)["source"]
         target = f"?source={source}&market=GB&date=2025-08-02&days=1"
         self.call(owner,"/api/rankings"+target)
-        detail = self.call(owner,"/api/detail"+target+"&id=001")["decision_evidence"]
+        first = self.call(owner,"/api/detail"+target+"&id=001")
+        detail = first["decision_evidence"]
+        self.assertEqual(first["draft_scope"],self.call(owner,"/api/meta"+target)["draft_scope"])
+        self.assertEqual(first["market_reconciliation"]["counts"]["unverified"],1)
+        self.assertEqual(self.call(owner,"/api/product-brief"+target+"&product_id=001")["name"],"Sample")
+        self.call(guest,"/api/product-brief"+target+"&product_id=001",expected=403)
         self.assertEqual((detail["current"]["sales"],detail["previous"]["avg_price"],detail["currency"]),(3,"6.00","GBP"))
         self.assertEqual([r["id"] for r in detail["videos"]],["short"])
         body = {"market":"GB","source":source,"product":"001","date":detail["date"],"days":1,
                 "version":detail["version"],"request_key":"decision-a","reason":"Trial based on observed sales",
                 "current":{"sales":990000},"videos":[{"id":"injected"}]}
-        result = self.call(owner,"/api/research-decisions",body)
+        other = self.call(guest,"/api/meta")["draft_scope"]
+        self.call(owner,"/api/research-decisions",{**body,"draft_scope":other},expected=403)
+        result = self.call(owner,"/api/research-decisions",{**body,"draft_scope":first["draft_scope"]})
         compare = "/api/research-decisions?id="+str(result["id"])
         self.assertFalse(self.call(owner,compare)["changed"])
         self.assertEqual(self.call(owner,"/api/favorites")["items"],[])
@@ -247,6 +254,18 @@ class WorkflowTests(unittest.TestCase):
         stored = self.call(owner,"/api/research-decisions")["items"]
         self.assertEqual(len(stored),1)
         self.assertEqual(stored[0]["evidence"],detail)
+        with closing(server.connect()) as db,db:
+            def reviewed():
+                return db.execute("SELECT reviewed FROM research_decisions WHERE id=?",(result["id"],)).fetchone()[0]
+            self.assertIsNone(reviewed())
+            # Advance the row, not the session clock, across the UTC boundary.
+            db.execute("UPDATE research_decisions SET created=created-86400 WHERE id=?",(result["id"],))
+            db.commit()
+            self.call(owner,compare+"&saved=1")
+            self.call(owner,"/api/research-decisions?latest=1")
+            self.assertIsNone(reviewed())
+            self.call(owner,compare)
+            self.assertIsNotNone(reviewed())
         self.assertEqual(self.call(owner,compare+"&saved=1")["evidence"]["daily"][1]["gmv"],"30.00")
         next_window = self.call(owner,"/api/detail"+target.replace("days=1","days=2")+"&id=001")["decision_evidence"]
         self.assertEqual(next_window["previous"]["covered_days"],0)
@@ -270,6 +289,9 @@ class WorkflowTests(unittest.TestCase):
         import sqlite3
         with closing(sqlite3.connect(":memory:")) as db:
             research_usage.init(db)
+            server.research_decisions.init(db)
+            server.model_spend.init(db)
+            server.remake_store.init(db)
             monday=int(datetime(2026,11,16,tzinfo=timezone.utc).timestamp())
             scope={"source":"demo","market":"US","date":"2026-11-15","days":7}
             def event(owner,action,seconds,source="demo",market="US"):

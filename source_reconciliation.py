@@ -99,7 +99,12 @@ def actual_totals(db, args):
         f"SELECT date,COUNT(*),SUM(sales),SUM(gmv_units) {scope} GROUP BY date", args)}
 
 
-def report(db, source, market, since, until):
+def summary(db, scope):
+    result=report(db,scope["source"],scope["market"],scope["start_date"],scope["date"],counts_only=True)
+    return {key:result[key] for key in ("source","market","since","until","counts")}
+
+
+def report(db, source, market, since, until, *, counts_only=False):
     # Ranking queries validate their cutoff and can derive a start date before the earliest input year.
     start, end = date.fromisoformat(since), date.fromisoformat(until)
     length = (end - start).days + 1
@@ -117,7 +122,8 @@ def report(db, source, market, since, until):
             AND revision=(SELECT MAX(revision) FROM source_baselines
                           WHERE source=b.source AND market=b.market AND day=b.day)""", args):
             expected[day] = (label, (count, int(sales), int(units)), digest)
-    actual = actual_totals(db, args)
+    # Without an independent baseline the summary is unverified, regardless of daily totals.
+    actual = actual_totals(db, args) if expected or not counts_only else {}
     dates = []
     counts = dict.fromkeys(("matched", "missing", "mismatch", "unverified"), 0)
     for offset in range(length):
@@ -133,6 +139,8 @@ def report(db, source, market, since, until):
         else:
             status = "mismatch"
         counts[status] += 1
+        if counts_only:
+            continue
         dates.append({"date": day, "status": status, "shop_scope": label, "file_sha256": digest,
                       "actual": metrics(recorded) if recorded else None,
                       "expected": metrics(control) if control else None})

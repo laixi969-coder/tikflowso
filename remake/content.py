@@ -55,7 +55,7 @@ def inventory(db, user):
             )
     tasks = []
     for row in db.execute(
-        """SELECT id,actor,spec,state,output,message,created,handle IS NOT NULL AS resumable FROM content_jobs
+        """SELECT id,actor,spec,state,output,message,created,period,handle IS NOT NULL AS resumable FROM content_jobs
         WHERE owner=? AND actor=? ORDER BY created DESC,rowid DESC LIMIT 100""",
         (owner, user["id"]),
     ):
@@ -130,7 +130,7 @@ def archive(db, user, data):
                 z.writestr(still, picture)
                 manifest[-1]["paired_still"] = still
                 manifest[-1]["still_sha256"] = parent["digest"]
-            db.execute("UPDATE content_assets SET exported=? WHERE id=?", (ws.now(), ident))
+            db.execute("UPDATE content_assets SET exported=COALESCE(exported,?) WHERE id=?", (ws.now(), ident))
         z.writestr("manifest.json", dumps(manifest))
         z.writestr("copy.txt", "\n\n".join(store.text(data, k, 10000) for k in ("title", "body", "tags")))
     return buf.getvalue()
@@ -342,7 +342,7 @@ def handle(handler, db, user, path, params, raw, connect):
                 db, ws.workspace(user), params.get("id"), purpose="export" if download else "view"
             )
             if download:
-                db.execute("UPDATE content_assets SET exported=? WHERE id=?", (ws.now(), a["id"]))
+                db.execute("UPDATE content_assets SET exported=COALESCE(exported,?) WHERE id=?", (ws.now(), a["id"]))
             blob = store.content(db, a)
             db.commit()
             return routes.media(

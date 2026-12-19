@@ -209,6 +209,9 @@ class Handler(BaseHTTPRequestHandler):
             self.token = self.fresh
         return user
 
+    def draft_scope(self,user):
+        return ws.digest(f"decision:{self.token}:{user['id']}:{ws.workspace(user)}")
+
     def handle_request(self,stack):
         self.fresh=None
         req=urlsplit(self.path)
@@ -368,7 +371,7 @@ class Handler(BaseHTTPRequestHandler):
                         return self.reply(200,support_cases.handle(db,user,data if self.command=="POST" else params,
                             operator=True,write=self.command=="POST"))
                     if self.command=="GET" and action=="weekly":
-                        return self.reply(200,research_usage.weekly(db,params.get("date")))
+                        return self.reply(200,research_usage.weekly(db,params.get("date"),billing_enabled=billing.status(db,user)["configured"]))
                     samples={"sample/en":"en.png","sample/zh":"zh.png","sample/empty":"empty.png","sample/video":"two-shots.mp4"}
                     if self.command=="GET" and action in samples:
                         file=platform_admin.SAMPLES/samples[action]
@@ -468,6 +471,12 @@ class Handler(BaseHTTPRequestHandler):
                         db.commit()
                         return self.reply(200,blob,"text/csv; charset=utf-8",{"Content-Disposition":'attachment; filename="tikflowso-rankings.csv"'})
                     data=self.read(db,user,path,params)
+                    if not v1 and params.get("entry")=="welcome" and path in ("/api/overview","/api/detail","/api/rankings"):
+                        db.commit()
+                        destination={"/api/overview":"dashboard","/api/detail":"detail","/api/rankings":"products"}[path]
+                        research_usage.visit(db,user["id"],self.draft_scope(user),params,destination)
+                    if not v1 and (path=="/api/meta" or (path=="/api/detail" and "decision_evidence" in data)):
+                        data["draft_scope"]=self.draft_scope(user)
                     if not v1 and params.get("kind","products")=="products" and path in ("/api/detail","/api/rankings"):
                         db.commit()
                         research_usage.record(db,ws.workspace(user),data,"detail" if path=="/api/detail" else "list",params.get("id",""))
@@ -479,6 +488,28 @@ class Handler(BaseHTTPRequestHandler):
         if path=="/api/research-decisions":return research_decisions.read(db,user,params)
         if path=="/api/monitor-capacity":return ws.monitor_capacity.history(db,user,params)
         if path=="/api/plans":return ws.LIMITS
+        if path=="/api/product-brief":
+            scope=analytics.scope_for(db,params)
+            item=ws.ident(params.get("product_id"),160)
+            row=db.execute("""SELECT name,category FROM analytics_daily WHERE source=:source AND
+                market=:market AND kind='products' AND id=:item AND date BETWEEN :start_date AND :date
+                ORDER BY date DESC LIMIT 1""",{**scope,"item":item}).fetchone()
+            if not row:
+                raise LookupError("当前市场和时间范围内没有此商品")
+            research_usage.preview(db,user["id"],ws.workspace(user),self.draft_scope(user),not user["email"],scope,item)
+            return {**dict(row),"product_id":item}
+        if path=="/api/product-examples":
+            # No arbitrary queries, quota use or synthetic visits to the research funnel.
+            ws.check_source(db,user,"demo")
+            scope=analytics.scope_for(db,{"source":"demo","market":"US","date":analytics.DEMO_END.isoformat(),"days":"7"})
+            examples={}
+            for sort in ("gmv","sales"):
+                page=analytics.ranking_page(db,scope,{"kind":"products","sort":sort,"limit":"1"})
+                if not page["items"]: raise LookupError("暂无演示商品")
+                row=page["items"][0]
+                examples[sort]={"item":row,"evidence":research_decisions.evidence(db,scope,row["id"])}
+            research_usage.visit(db,user["id"],self.draft_scope(user),params)
+            return {"total":page["total"],"examples":examples}
         if path=="/api/assistant/skills":return studio.research_skills.catalog()
         if path=="/api/assistant/chats":return assistant_chats.history(db,user,params.get("chat"))
         if path=="/api/support": return support_cases.handle(db,user,params)
@@ -497,11 +528,12 @@ class Handler(BaseHTTPRequestHandler):
             if path=="/api/detail": ws.consume(db,user,"detail_views")
             if not db.in_transaction: db.execute("BEGIN")
             data=analytics.handle(db,path,params)
-            if path=="/api/rankings" and params.get("kind","products")=="products":
+            if path=="/api/rankings" and params.get("kind","products")=="products" and params.get("candidates")!="1":
                 data["reconciliation"]=source_reconciliation.report(db,data["source"],data["market"],
                                                                    data["start_date"],data["date"])
             if path=="/api/detail" and data["item"]["kind"]=="products":
                 data["decision_evidence"]=research_decisions.evidence(db,data,data["item"]["id"],data["related"])
+                data["market_reconciliation"]=source_reconciliation.summary(db,data)
             if path=="/api/overview" and (preview:=data.get("live_preview",{}).get("room")):
                 bounded = bool(preview["start_at"] and preview["end_at"])
                 if bounded or not preview["series"]:
@@ -589,7 +621,10 @@ class Handler(BaseHTTPRequestHandler):
                 raise
 
     def write(self,db,user,path,data):
-        if path=="/api/research-decisions":return research_decisions.save(db,user,data)
+        if path=="/api/research-decisions":
+            if "draft_scope" in data and data["draft_scope"]!=self.draft_scope(user):
+                raise ws.RequestError(403,"工作区已变更，请刷新商品详情")
+            return research_decisions.save(db,user,data)
         if path=="/api/monitor-capacity":return ws.monitor_capacity.request(db,user,data)
         if path=="/api/normalize-snapshots":
             ws.admin(user)
@@ -651,7 +686,13 @@ class Handler(BaseHTTPRequestHandler):
                 partnerships.attribute(db,uid,data.get("referral_code"),data.get("referral_consent",False))
             db.execute("DELETE FROM sessions WHERE digest=?", (ws.digest(self.token),))
             self.fresh=ws.issue_session(db,uid,assured=assured,audience=self.audience)
-            return ws.me(db,ws.get_user(db,uid))
+            signed=ws.get_user(db,uid)
+            if path!="/api/logout" and not user["email"] and data.get("resume_content") is True:
+                original=self.draft_scope(user)
+                self.token=self.fresh
+                db.execute("""UPDATE research_previews SET session=? WHERE session=? AND actor=? AND guest=1
+                    AND resumed IS NULL""",(self.draft_scope(signed),original,user["id"]))
+            return ws.me(db,signed)
         if path=="/api/team/remove":
             ws.admin(user)
             db.execute("UPDATE users SET owner=NULL WHERE owner=? AND email=?",(user["id"],ws.email_value(data.get("email"))))

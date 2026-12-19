@@ -1,5 +1,6 @@
+import { welcome, boardStart, guideDone } from "./welcome.js";
 import { translateText } from "./text-translation.js";
-import { decisionForm, submitDecision } from "./research-decisions.js";
+import { decisionForm, submitDecision, changeSummary, restoreDraft, rememberDraft, checkDraftScope } from "./research-decisions.js";
 import { renderTools } from "./tools.js";
 import { askOnBoard, boardAssistant } from "./board-chat.js";
 import { downloadMarketReport } from "./resource-center.js";
@@ -97,12 +98,14 @@ const names = {
   agent: "数据助手",
   search: "搜索结果",
   detail: "对象详情",
+  welcome: "产品介绍",
 };
 const navGroups = [
   ["工作空间", ["dashboard", "favorites", "monitor"]],
-  ["电商数据", ["products", "shops", "creators", "videos", "lives"]],
-  ["市场研究", ["markets", "categories", "trends", "inspiration"]],
-  ["工具与服务", ["creative", "tools", "agent", "api", "resources", "plans"]],
+  ["选品与市场", ["products", "markets", "categories"]],
+  ["达人与店铺", ["creators", "shops", "lives"]],
+  ["研究与创作", ["videos", "trends", "inspiration", "creative", "agent"]],
+  ["服务与管理", ["tools", "api", "resources", "plans"]],
 ];
 const metricNames = {
   price: "商品标价",
@@ -186,7 +189,7 @@ function href(view, params = {}) {
 function route() {
   const [view = "dashboard", query = ""] = location.hash.slice(1).split("?");
   return {
-    view: view || "dashboard",
+    view: view || (location.pathname==="/board" || guideDone("visit") ? "dashboard" : "welcome"),
     params: Object.fromEntries(new URLSearchParams(query)),
   };
 }
@@ -287,7 +290,7 @@ function updateScope(field, value) {
   delete p.days;
   delete p.page;
   if (current.view === "dashboard" && (field === "market" || field === "source")) delete p.category;
-  if (current.view === "inspiration" && (field === "market" || field === "source")) delete p.product_id;
+  if (["inspiration","creative","account"].includes(current.view) && (field === "market" || field === "source")) delete p.product_id;
   if (current.view === "detail" && (field === "source" || field === "market")) {
     location.hash = href(kinds[p.kind] ? p.kind : "dashboard");
     return;
@@ -404,7 +407,7 @@ function heading(view) {
     ) +
     (meta.includes_estimates&&view!=="markets"?' · <span data-ui-label>含来源估算</span>':'')+
     "</div>" : "") + "<h1>" +
-    esc(names[view] || "页面未找到") +
+    esc(view==="detail" && current.params.kind==="products" ? localMessage("选品工作台") : names[view] || "页面未找到") +
     "</h1>" +
     (description[view] ? "<p>" + description[view] + "</p>" : "") +
     "</div>" +
@@ -425,9 +428,9 @@ function delta(n) {
     "%</span>"
   );
 }
-function thumb(row) {
+function thumb(row,source=scope.source) {
   const key = row.image_key;
-  if (scope.source === "demo" && row.kind === "products" && imageKeys.has(key))
+  if (source === "demo" && row.kind === "products" && imageKeys.has(key))
     return (
       '<span class="thumb"><img loading="lazy" alt="" src="/assets/' +
       key +
@@ -451,9 +454,15 @@ function thumb(row) {
     "</span>"
   );
 }
+function productFilters(p) {
+  return {...rankingRanges("products",p), q:p.q, match:p.match, category:p.category,
+    segment:p.segment, sort:p.sort, page:p.page};
+}
 function detailHref(row) {
+  const fromList = row.kind==="products" && current.view==="products";
   return esc(
     href("detail", {
+      ...(fromList ? {from:"products",...productFilters(current.params)} : {}),
       kind: row.kind,
       id: row.id,
       ...scopeParams(),
@@ -503,7 +512,7 @@ function recordList(rows, currency, kind) {
           '</b></td><td class="num">' +
           number(extra ? r[extra] : r.sales) +
           '</td><td class="num">' +
-          delta(r.growth) +
+          delta(r.growth_display ?? r.growth) +
           '</td><td><a class="row-go" href="' +
           detailHref(r) +
           '" aria-label="查看 ' +
@@ -675,11 +684,11 @@ function resourceLinks() {
 function boardDiscovery() {
   const groups = [
     ["creators","找达人",[["带货达人","creators",{sort:"sales"}],["涨粉达人","creators",{sort:"follower_growth"}],["黑马达人","creators",{segment:"breakout",sort:"growth"}]]],
-    ["products","找商品",[["热销商品","products",{sort:"sales"}],["热推商品","products",{segment:"promoted"}],["品类分析","categories",{}]]],
+    ["products","找商品",[["销量榜","products",{sort:"sales"}],["热推商品","products",{segment:"promoted"}]]],
     ["shops","找店铺",[["本地店铺","shops",{segment:"local",sort:"sales"}],["跨境店铺","shops",{segment:"crossborder",sort:"sales"}],["S 店","shops",{segment:"s"}]]],
     ["videos","找内容",[["带货视频","videos",{sort:"sales"}],["图文","videos",{segment:"image",sort:"sales"}],["视频拆解","tools",{tool:"video"}],["视频复刻","creative",{tool:"remake"}]]]
   ];
-  return '<div class="board-entry">'+searchForm("", "creators", "broad")+
+  return '<div class="board-entry">'+searchForm("", "", "broad")+
     boardAssistant({...scopeParams(),date:scope.date || meta.date},{esc,href,t:localMessage,icon})+'</div>'+
     '<div class="board-shortcuts">'+groups.map(([kind,title,links])=>
       '<section class="panel"><a class="board-group" href="'+boardLink(kind)+'">'+icon(kind,18)+'<span data-ui-label>'+title+'</span></a>'+
@@ -689,7 +698,7 @@ function boardDiscovery() {
 function boardRanking(board, currency) {
   const growth = board.sort === "follower_growth";
   const list = boardLink(board.kind, {sort:board.sort,segment:board.segment});
-  return '<section class="panel board-ranking"><div class="panel-head"><h2>'+esc(board.title)+
+  return '<section class="panel board-ranking"><div class="panel-head"><h2>'+esc(board.kind==='products'?localMessage('销量榜'):board.title)+
     '</h2><div class="tf-inline">'+(board.kind==="products"&&board.items.length?'<button class="btn" type="button" data-translate-board>翻译商品名称</button>':'')+
     '<a class="text-link" href="'+list+'">完整榜单 '+icon("arrow",14)+'</a></div></div>'+
     (board.items.length ? '<div class="table-wrap"><table class="records"><thead><tr><th>排名</th><th>'+kinds[board.kind]+
@@ -766,14 +775,15 @@ async function selectBoardRoom(button) {
 function overview(data) {
   const categories = {"":"全部品类",...Object.fromEntries(meta.categories.map(c=>[c,c]))};
   if (data.category) categories[data.category] = data.category;
-  return boardDiscovery()+
+  return boardStart(data,{boardLink,esc})+boardDiscovery()+
     '<div class="panel-head board-category"><h2 data-ui-label>品类看板</h2>'+optionField("品类","category",categories,data.category)+'<button class="btn" data-market-report>下载市场报告</button></div>'+
     kpi(data.metrics, data.changes, data.currency)+
     '<dl class="board-activity">'+[["有销量商品",number(data.activity.active_products)],["有销量店铺",number(data.activity.active_shops)],
       ["成交均价",metricMoney(data.activity,"avg_price",data.currency,false)]].map(([label,value])=>'<div><dt data-ui-label>'+label+'</dt><dd>'+value+'</dd></div>').join("")+'</dl>'+
     '<div class="dashboard-charts">'+chartPanel(data.trend,data.currency,data.category || "市场成交走势")+
-    categoryPanel(data.categories)+'</div>'+boardLive(data)+'<div class="panel-head board-category"><h2>市场排行榜</h2><time>'+esc(dateText(data.date))+'</time></div><div class="board-list">'+data.boards.map(board=>boardRanking(board,data.currency)).join("")+
-    '</div><a class="text-link" href="'+boardLink("tools",{tool:"partners"})+'">推荐与佣金 '+icon("arrow",14)+'</a>';
+    categoryPanel(data.categories)+'</div><div class="panel-head board-category"><h2>市场排行榜</h2><time>'+esc(dateText(data.date))+'</time></div><div class="board-list">'+data.boards.map(board=>boardRanking(board,data.currency)).join("")+
+    '</div><details class="live-fold" '+(current.params.room?'open':'')+'><summary>'+localMessage("直播间分析与场次对比")+
+    '</summary>'+boardLive(data)+'</details><a class="text-link" href="'+boardLink("tools",{tool:"partners"})+'">推荐与佣金 '+icon("arrow",14)+'</a>';
 }
 function metricRanges(kind) {
   const fields = {gmv:"周期成交额", sales:"周期销量"};
@@ -878,6 +888,9 @@ function library(view, data, p, presets) {
       follower_growth: "净增粉从高到低",
     });
   const pages = Math.max(1, Math.ceil(data.total / data.limit));
+  const rankingTabs=view==="products" ? '<div class="product-sorts">'+
+    [["gmv","成交额榜"],["sales","销量榜"],["growth","增幅榜"]].map(([sort,label])=>
+      `<a href="${boardLink("products",{...productFilters(p),sort,page:1})}" ${(p.sort||"gmv")===sort?'aria-current="page"':''}>${esc(localMessage(label))}</a>`).join("")+'</div>' : "";
   return (
     '<section class="panel library"><div class="panel-head"><div><span class="section-kicker">' +
     esc(
@@ -919,7 +932,7 @@ function library(view, data, p, presets) {
       sorts,
       p.sort || (p.segment === "breakout" ? "growth" : "gmv"),
     ) +
-    "</div>" +
+    "</div>" + rankingTabs +
     productReconciliation(data.reconciliation) + researchFilters(view,data,p,presets) +
     (p.segment === "breakout"
       ? '<p class="rule-note">黑马达人要求两期快照完整，本期销量至少 20 件，前期有成交，成交额环比增长至少 15%，期末粉丝少于 20 万。<small> v1</small></p>'
@@ -995,7 +1008,46 @@ function livePanels(data) {
     section("供应商时点观测",'<p class="muted">'+esc(localMessage("按 UTC 展示窗口内最近 60 条观测"))+' · '+period+'</p>'+
       (observed.length?table(["观测时间（UTC）","指标","观测值"],observed):showEmpty("所选周期没有供应商时点观测")));
 }
+const wideComparison=window.matchMedia("(min-width:1000px)");
+wideComparison.addEventListener("change",event=>{
+  const candidates=$(".candidates details");
+  if (candidates) candidates.open=event.matches;
+});
+function candidateList(data) {
+  const p=productFilters(current.params);
+  const list=data.candidates;
+  const en=localeTag()==="en-US";
+  const metric=p.sort || "gmv";
+  const rows=list.items.map(r=>{
+    const url=boardLink("detail",{...p,kind:"products",id:r.id,from:"products"});
+    const primary=metric==="sales" ? number(r.sales) : metric==="growth" ?
+      delta(r.growth_display ?? r.growth) : metricMoney(r,"gmv",data.currency);
+    const secondary=metric==="sales" ? metricMoney(r,"gmv",data.currency) : number(r.sales)+localMessage("件");
+    return `<a href="${url}" class="candidate" ${r.id===data.item.id?'aria-current="true"':''}>
+      <span class="rank">${r.rank}</span>${thumb(r)}
+      <span data-source-text><b>${esc(r.name)}</b><small>${esc(r.id)}</small></span>
+      <span class="num"><b>${primary}</b><small>${secondary}</small></span></a>`;
+  }).join("");
+  const pages=Math.ceil(list.total/list.limit);
+  return `<aside class="panel candidates">
+    <div class="candidate-head"><a href="${boardLink("products",p)}">← ${en?"Back to results":"返回原榜单"}</a>
+      <span>${esc(localMessage(metricNames[metric] || "成交额"))} ↓ · ${list.total}</span></div>
+    <details ${wideComparison.matches?"open":""}>
+      <summary>${en?"Compare products":"切换对比商品"} · ${list.page} / ${Math.max(pages,1)}</summary>
+      <div class="candidate-list">${rows || showEmpty()}</div>
+      <div class="candidate-pages">${[[-1,"上一页"],[1,"下一页"]].map(([offset,label])=>{
+        const page=list.page+offset;
+        return page>0 && page<=pages ? `<a href="${boardLink("products",{...p,page})}">${localMessage(label)}</a>` : "";
+      }).join("")}</div>
+    </details></aside>`;
+}
+
 function details(data) {
+  const profile=detailContent(data);
+  if (!data.candidates) return profile;
+  return '<div class="research-split">'+candidateList(data)+'<div class="inspection">'+profile+'</div></div>';
+}
+function detailContent(data) {
   const r = data.item;
   return (
     '<section class="panel profile"><div class="profile-head">' +
@@ -1003,11 +1055,12 @@ function details(data) {
     '<div><span class="detail-meta">' +
     '<span data-ui-label>' + esc(kinds[r.kind]) + "</span> · " +
     '<span class="category-chip">' + esc(r.category || "未分类") + "</span>" +
-    "</span><h2>" +
-    esc(r.name) +
-    "</h2>" + translateName(r) + "<p>" +
-    esc(r.subtitle || r.id) +
-    '</p></div><div class="profile-actions"><button class="btn" data-save>' +
+    "</span>" +
+    (data.decision_evidence ? '<span class="product-code" data-source-text>'+esc(r.id)+'</span>' : '<h2>'+esc(r.name)+'</h2>') +
+    translateName(r) + "<p>" + esc(r.subtitle || (data.decision_evidence?"":r.id)) +
+    '</p></div><div class="profile-actions">' +
+    (data.decision_evidence ? '<button class="btn primary" data-write-decision data-ui-label>写下判断</button>' : '')+
+    '<button class="btn" data-save>' +
     icon("favorites", 15) +
     "加入收藏</button>" +
     (r.kind === "products" ? '<a class="btn" data-create-content href="' + esc(href("creative", {
@@ -1018,7 +1071,7 @@ function details(data) {
     })) + '">为这个商品找灵感</a>' : '') +
     (r.kind === "creators" ? '<a class="btn" href="' + esc(href("tools", { tool: "contacts", id: r.id, ...scopeParams(), date: data.date })) + '">' + icon("creators", 15) + '合作联系簿</a>' : '') +
     (["products", "videos", "lives"].includes(r.kind)
-      ? '<button class="primary" data-monitor>' +
+      ? '<button class="'+(r.kind==="products"?"btn":"primary")+'" data-monitor>' +
         icon("monitor", 15) +
         "加入监控</button>"
       : "") +
@@ -1026,8 +1079,8 @@ function details(data) {
     [
       ["成交额", money(data.decision_evidence?.current.gmv ?? r.gmv_exact ?? r.gmv, data.currency, false)],
       ["销量", number(data.decision_evidence?.current.sales_exact ?? r.sales)],
-      ["观看次数", number(r.views)],
-      ["成交额环比", delta(r.growth)],
+      r.kind==="products" ? ["成交均价",metricMoney(r,"avg_price",data.currency,false)] : ["观看次数",number(r.views)],
+      ["成交额环比", delta(r.growth_display ?? r.growth)],
     ]
       .map(
         ([l, v]) =>
@@ -1577,11 +1630,12 @@ async function render() {
   const { view, params: p } = current;
   cachedPage = null;
   document.body.classList.remove("nav-open");
+  document.body.classList.toggle("public-home",view==="welcome");
   syncNavigation();
   markActive(view, p);
   $("#crumb").textContent = names[view] || "页面未找到";
   document.title = (names[view] || "页面") + " · tikflowso";
-  if (p.market || p.source || p.date || p.days) {
+  if (view!=="welcome" && (p.market || p.source || p.date || p.days)) {
     if (
       (p.source && p.source !== scope.source) ||
       (p.market && p.market !== scope.market)
@@ -1605,6 +1659,14 @@ async function render() {
         '<a class="btn" href="#dashboard">返回工作台</a></section>';
       return;
     }
+    if (view==="welcome") {
+      const samples=await api("product-examples",{origin:location.hash?"intro":"home",sort:p.sort});
+      if (id!==renderId) return;
+      mount.innerHTML=welcome(samples,p.sort,{esc,thumb,href,number,money});
+      if(p.sort) mount.querySelector(".welcome-tabs [aria-current=page]")?.focus({preventScroll:true});
+      return;
+    }
+    guideDone("visit",true);
     let fresh;
     try {
       fresh = await api("meta", scopeParams());
@@ -1628,6 +1690,7 @@ async function render() {
     }
     if (id !== renderId) return;
     meta = fresh;
+    checkDraftScope(meta);
     resourceLinks();
     sourceUI();
     mount.innerHTML =
@@ -1663,7 +1726,12 @@ async function render() {
     }
     let html, data;
     if (view === "dashboard") {
-      data = await api("overview", {...scopeParams(),board:1,category:p.category,room:p.room});
+      const [board,recent]=await Promise.all([
+        api("overview", {...scopeParams(),entry:p.entry,board:1,category:p.category,room:p.room}),
+        api("research-decisions",{latest:1}).catch(()=>null),
+      ]);
+      if (id!==renderId) return;
+      data={...board,lastDecision:recent?.items?.[0]?.evidence};
       html = overview(data);
     } else if (view === "markets") {
       data = await api("markets", {
@@ -1676,6 +1744,7 @@ async function render() {
         ...scopeParams(),
         ...rankingRanges(view,p),
         kind: view,
+        entry:p.entry,
         q: p.q,
         match: p.match||"broad",
         sort: p.sort,
@@ -1687,7 +1756,15 @@ async function render() {
       data=ranked;
       html = library(view, data, p, presets.items);
     } else if (view === "detail") {
-      data = await api("detail", { ...scopeParams(), kind: p.kind, id: p.id });
+      if (p.kind==="products" && p.from==="products") {
+        const candidates = await api("rankings", {...scopeParams(), ...productFilters(p), kind:"products", candidates:1, limit:10});
+        if (id !== renderId) return;
+        data = await api("detail", {...scopeParams(),date:candidates.date,kind:"products",id:p.id,entry:p.entry});
+        data.candidates=candidates;
+      } else data = await api("detail", { ...scopeParams(), kind: p.kind, id: p.id });
+      if (id !== renderId) return;
+      restoreDraft(data);
+      if (data.decision_evidence) guideDone("guide",true);
       html = details(data);
     } else if (view === "search") html = await searched(p);
     else if (view === "inspiration" && !p.topic) {
@@ -1696,11 +1773,30 @@ async function render() {
     } else html = await trendView(view, p);
     if (id !== renderId) return;
     content.innerHTML = html;
+    if (data?.decision_evidence) {
+      const title=mount.querySelector(".page-heading h1");
+      title.setAttribute("data-source-text","");
+      title.textContent=data.item.name;
+      $("#crumb").textContent=localMessage("选品工作台");
+      document.title=data.item.name+" · tikflowso";
+    }
     cachedPage = data;
+    if (view==="products" && p.reconcile==="1") {
+      const report=content.querySelector("[data-source-reconciliation]");
+      if (report) {report.open=true;report.querySelector("summary").focus();}
+    }
+    if (data?.candidates) {
+      const active=content.querySelector('.candidate[aria-current]');
+      if (active && active.offsetHeight) {
+        const list=active.parentElement;
+        list.scrollTop=Math.max(0,active.getBoundingClientRect().top-list.getBoundingClientRect().top-90);
+      }
+    }
     const daily = content.querySelector('[data-daily]');
     if (daily && data.source === "demo") void loadDailyReferences(daily, data, {...scopeParams(), subject:data.subject}, id);
   } catch (e) {
     if (id !== renderId) return;
+    if ([401,403].includes(e.status)) checkDraftScope({});
     mount.innerHTML =
       heading(view) +
       '<section class="panel error">' +
@@ -1860,8 +1956,7 @@ $("#app").addEventListener("change", (e) => {
   const f = t.dataset.field;
   if (f === "chart" && cachedPage) {
     chartMetric = t.value;
-    $(".workspace-content").innerHTML =
-      current.view === "detail" ? details(cachedPage) : overview(cachedPage);
+    redrawChart();
   } else if (f === "match" && current.view !== "dashboard") {
     const search = document.querySelector(current.view === 'search' ? '#search-page [name=q]' : '#list-search [name=q]');
     change({match:t.value,q:search?.value.trim()||'',page:1});
@@ -1872,9 +1967,10 @@ $("#app").addEventListener("change", (e) => {
   }
 });
 $("#app").addEventListener("input", (e) => {
-  if (e.target.form?.id === "research-decision" && cachedPage) {
+  if (e.target.form?.id === "research-decision" && e.target.name==="reason" && cachedPage) {
     cachedPage.decisionDraft = e.target.value;
     cachedPage.decisionSaved = false;
+    rememberDraft(cachedPage);
     e.target.form.querySelector("output").textContent = "";
   }
 });
@@ -1919,6 +2015,37 @@ $("#app").addEventListener("submit", (e) => {
 $("#app").addEventListener("click", (e) => {
   const t = e.target.closest("button");
   if (!t) return;
+  if (t.hasAttribute("data-guide-toggle")) {
+    guideDone("guide",t.dataset.guideToggle==="hide");
+    t.closest(".board-start").outerHTML=boardStart(cachedPage,{boardLink,esc});
+    $(".board-start [data-guide-toggle]")?.focus({preventScroll:true});
+    return;
+  }
+  if (t.hasAttribute("data-refresh-decision")) {
+    void render();
+    return;
+  }
+  if (t.hasAttribute("data-write-decision")) {
+    const reason=$("#research-decision textarea");
+    reason.focus({preventScroll:true});
+    reason.scrollIntoView({block:"center"});
+    return;
+  }
+  if (t.dataset.reasonPrefix) {
+    const reason=$("#research-decision textarea");
+    const prefix=t.dataset.reasonPrefix;
+    const fact=changeSummary(cachedPage.decision_evidence);
+    const prior=reason.value.trim();
+    const previousPrefix=[...t.parentElement.querySelectorAll("button")].find(b=>prior===b.dataset.reasonPrefix.trim()||prior.startsWith(b.dataset.reasonPrefix));
+    const body=previousPrefix?prior.slice(previousPrefix.dataset.reasonPrefix.length):prior;
+    const next=prefix+(body || fact);
+    if (next.length<=reason.maxLength) {
+      reason.value=next;
+      reason.dispatchEvent(new Event("input",{bubbles:true}));
+    }
+    reason.focus();
+    return;
+  }
   if (t.hasAttribute("data-public-video-search")) {
     const panel = t.closest("[data-daily]");
     t.remove();
@@ -1973,16 +2100,19 @@ $("#app").addEventListener("click", (e) => {
   else if (t.hasAttribute("data-save")) saveItem(t, false);
   else if (t.hasAttribute("data-monitor")) saveItem(t, true);
 });
-window.matchMedia("(max-width:600px)").addEventListener("change", () => {
-  if (cachedPage && current?.view === "dashboard")
-    $(".workspace-content").innerHTML = overview(cachedPage);
-  else if (cachedPage && current?.view === "detail")
-    $(".workspace-content").innerHTML = details(cachedPage);
-});
+function redrawChart() {
+  const chart=$(".workspace-content .chart-card");
+  if (!chart || !cachedPage) return;
+  const detail=current.view==="detail";
+  chart.outerHTML=chartPanel(cachedPage.trend,cachedPage.currency,
+    detail ? "每日表现" : cachedPage.category || "市场成交走势", detail && cachedPage.item.kind==="products");
+}
+window.matchMedia("(max-width:600px)").addEventListener("change",redrawChart);
 window.addEventListener("tikflowso:locale", async () => {
   syncNavigation();
   if(meta.date)resourceLinks();
   const liveForms = ["tools","creative","agent","monitor","favorites","account","api","resources"];
+  if (current?.view==="welcome") {render();return;}
   if (!current || !meta.date) return;
   if (liveForms.includes(current.view)) {
     // Keep active file uploads, unsent inputs, and edited media mounted.
@@ -2001,4 +2131,5 @@ window.addEventListener("hashchange", () => {
   window.scrollTo(0, 0);
   render();
 });
+
 render();

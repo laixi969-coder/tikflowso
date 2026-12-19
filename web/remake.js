@@ -17,11 +17,19 @@ export async function renderRemake(root,c,{get,esc}) {
   const thumb=(n,slot,alt)=>'<img loading="lazy" src="'+href(slot+'-'+n)+'" alt="'+alt+'">';
   const box=(title,html)=>'<section class="panel tf-panel"><h2>'+title+'</h2>'+html+'</section>';
   const file=(label,name,accept)=>'<label>'+label+'<input name="'+name+'" type="file" accept="'+accept+'"></label>';
-  function approve(stage,mode,share=false){
+  async function approve(stage,mode,link=false){
+    if(mode!=='live'&&!link)return true;
+    const [routes,me]=await Promise.all([get('remakes'),get('me')]);
+    if(!root.isConnected)return false;
+    const share=link && routes.share_ready;
     if(mode!=='live'&&!share)return true;
+    const left=Math.max(0,me.limits.generation-(me.usage.generation||0));
     const roles=stage==='拆解原片'?['vision','speech']:stage==='生成分镜'?['wardrobe']:['video'];
-    const providers=(mode==='live'?roles:[]).concat(share?['share']:[]).map(k=>lib.destinations?.[k]||lib.capabilities[k]).filter(Boolean);
-    return confirm(stage+'将按需发送链接、图像、动作、文字或声音参考。\n'+providers.join('\n')+'\n本阶段占用 1 次生成额度，外部费用按服务商账单结算，金额未知。请确认素材授权并继续。');
+    const providers=(mode==='live'?roles:[]).concat(share?['share']:[]).map(k=>routes.destinations?.[k]||routes.capabilities[k]).filter(Boolean);
+    const inputs={'拆解原片':'原片画面、音频或字幕','生成分镜':'人物与商品参考图、场景和文字','生成视频':'分镜、动作、文字或声音参考'};
+    if(!left)throw Error('本月生成次数已用完，请核对套餐额度。');
+    return confirm(stage+' · 本次用 1 次，当前剩余 '+left+' 次。\n按需发送'+[share?'链接':'',mode==='live'?inputs[stage]:''].filter(Boolean).join('、')+'。\n'+
+      providers.join('\n')+'\n外部金额未知，请核对服务商账单。任务失败退回本期次数，外部费用另计。确认素材授权并继续？');
   }
   function intake() {
     const modes=lib.capabilities.vision?'<option value="live">AI 视频复刻</option>':'';
@@ -129,7 +137,12 @@ export async function renderRemake(root,c,{get,esc}) {
       body='<a class="tf-back" href="'+home+'">← 复刻记录</a><div class="rm-heading"><h2>'+esc(work.title)+'</h2><small>'+(work.mode==='demo'?'本地分镜样片':'AI 视频复刻')+'</small></div><ol class="rm-steps">'+Object.entries(stages).map(([k,v])=>'<li '+(work.stage===k?'aria-current="step"':'')+'>'+v+'</li>').join('')+'</ol>';
       if(running)body+=box('处理中','<p role="status">'+esc(work.task.result?.message||'任务已排队')+'</p><progress></progress>');
       else {
-        if(work.task?.error)body+='<p class="rm-status" role="alert">'+esc(work.task.error)+'</p>';
+        if(work.task?.error)body+='<p class="rm-status" role="alert">'+esc(work.task.error)+
+          (work.task.state==='FAILED' && work.task.period?'<br>已退回 '+esc(work.task.period)+' 的 1 次生成额度。'+
+            (work.task.result?.message?'中断于「'+esc(work.task.result.message)+'」。':'')+
+            (work.task.kind==='render'?'<br>已保留 '+work.task.result.saved_clips+' 段视频，'+work.task.result.pending_handles+
+              ' 个远端任务可续查。用相同参数继续时将复用已有进度。':'')+
+            (work.mode==='live'?'重试前请核对服务商账单，已产生的外部费用另计。':''):'')+'</p>';
         if(work.stage==='source')body+=box('重新拆解原片','<form class="tf-form" data-form="retry"><label>补充口播<textarea name="transcript" maxlength="12000">'+esc(work.transcript||'')+'</textarea></label><button class="btn">重新拆解</button></form>');
         else if(work.stage==='complete')body+=completed();
         else body+='<div class="rm-work"><aside class="panel">'+player('original','参考原片')+'</aside><div>'+(choosing?actors():work.stage==='analyzed'?analysis():board())+'</div></div>';
@@ -161,7 +174,7 @@ export async function renderRemake(root,c,{get,esc}) {
     }
     if(a==='delete'&&!confirm('删除这份作品、原片和成片？'))return;
     run(async()=>{
-      if(a==='accept-trial'){if(!approve('生成分镜',work.mode))return;await get(base+'/board',{revision:work.revision,accept_trial:true});await refresh();}
+      if(a==='accept-trial'){if(!await approve('生成分镜',work.mode))return;await get(base+'/board',{revision:work.revision,accept_trial:true});await refresh();}
       if(a==='sample'){const r=await get('remakes',{sample:true});location.hash=workLink(r.id);}
       if(a==='variant'){variantKey||=crypto.randomUUID().replaceAll('-','');const r=await get(base+'/variant',{revision:work.revision,request_id:variantKey});location.hash=workLink(r.id);}
       if(a==='delete'){await get(base+'/delete',{revision:work.revision});location.hash=home;}
@@ -174,7 +187,7 @@ export async function renderRemake(root,c,{get,esc}) {
       if(action==='import'){
         const upload=d.get('upload'),url=d.get('url').trim(),transcript=d.get('transcript'),mode=d.get('mode');
         if(Boolean(upload.size)===Boolean(url))throw Error('请选择一份 MP4 或粘贴一个链接');
-        if(!approve('拆解原片',mode,!!url&&lib.share_ready))return;
+        if(!await approve('拆解原片',mode,!!url))return;
         let r;
         if(upload.size){
           if(upload.size>25*1024*1024)throw Error('原片最多 25 MiB');
@@ -189,9 +202,9 @@ export async function renderRemake(root,c,{get,esc}) {
         const r=await get('remakes/actors',{name:d.get('name'),photo,voice:await fileData(d.get('voice')),portrait_uri:d.get('portrait_uri'),voice_uri:d.get('voice_uri')});
         lib=await get('remakes');actor=r.id;message='人物已保存。';draw();return;
       }
-      if(action==='retry'&&!approve('拆解原片',work.mode,work.origin==='share'))return;
-      if(action==='board'&&!approve('生成分镜',work.mode))return;
-      if(action==='render'&&submit!=='save'&&!approve(submit?.startsWith('redo-')?'生成分镜':'生成视频',work.mode))return;
+      if(action==='retry'&&!await approve('拆解原片',work.mode,work.origin==='share'))return;
+      if(action==='board'&&!await approve('生成分镜',work.mode))return;
+      if(action==='render'&&submit!=='save'&&!await approve(submit?.startsWith('redo-')?'生成分镜':'生成视频',work.mode))return;
       if(action==='retry')await get(base+'/analyze',{revision:work.revision,transcript:d.get('transcript')});
       if(action==='delivery'){
         const captions=Array.from(form.querySelectorAll('fieldset'),f=>({start:Number(f.querySelector('[name=start]').value),end:Number(f.querySelector('[name=end]').value),text:f.querySelector('textarea').value}));

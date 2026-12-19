@@ -290,7 +290,17 @@ async function account(root,c){
       panel('注册个人账户',form('register',field('显示名称','name','text','','required maxlength="60"')+email+pw(true)+field('推荐码（选填）','referral_code','text',referral)+'<label><span><input type="checkbox" name="referral_consent" value="yes"> 我同意将此账户与填写的推荐码关联</span></label>','创建账户'))+'</div>';
     root.insertAdjacentHTML('beforeend','<details><summary>找回密码</summary>'+form('password-reset',field('找回凭证','token','password','','required')+pw(true),'设置新密码')+'</details>');
     mountForm(root,'password-reset',async(d,out)=>{await get('password/reset',d);show(out,'密码已更新，请重新登录。');});
-    for(const action of ['login','register'])mountForm(root,action,async d=>{if(action==='register')d.referral_consent=d.referral_consent==='yes';await get(action,d);location.reload();});return;
+    const resume = c.params.resume==="content" ? {tool:"content",...scopeFor(c),product_id:c.params.product_id||""} : null;
+    if (resume) root.insertAdjacentHTML("afterbegin",'<p class="resume-brief">'+localMessage("登录后继续制作商品素材")+' · '+esc(resume.product_id)+'</p>');
+    for (const action of ["login","register"]) mountForm(root,action,async d=>{
+      if(action==="register") d.referral_consent=d.referral_consent==="yes";
+      if(resume) d.resume_content=true;
+      await get(action,d);
+      if (resume) history.replaceState(null,"","#creative?"+new URLSearchParams(resume));
+      else if (c.params.resume==="plans") history.replaceState(null,"","#plans");
+      location.reload();
+    });
+    return;
   }
   const isOwner=u.role==='owner',cfg=conf.billing;
   root.innerHTML='<div class="tf-grid">'+panel(esc(u.name),'<a class="btn" href="#account?section=models">我的模型平台</a> '+note(esc(u.email)+' · '+(isOwner?'工作区所有者':'团队成员'))+
@@ -324,6 +334,8 @@ async function account(root,c){
   mountForm(root,'revoke-sessions',async()=>{await get('sessions/revoke',{});location.reload();});
   mountForm(root,'logout',async()=>{await get('logout',{});localStorage.removeItem('tikflowso-scope');location.reload();});
   for(const a of ['checkout','portal'])mountForm(root,a,async d=>{const r=await get(a,d);location.assign(r.url);});
+  const requestedPlan=root.querySelector('[data-action=checkout] select');
+  if(requestedPlan && ["pro","team"].includes(c.params.plan))requestedPlan.value=c.params.plan;
   if(c.params?.section==='subscription'){const entry=root.querySelector('[data-action=checkout] select')||[...root.querySelectorAll('h2')].find(h=>h.textContent===localMessage('订阅管理'));if(entry){entry.scrollIntoView({block:'center'});entry.focus({preventScroll:true});}}
   root.querySelectorAll('[data-remove-member]').forEach(b=>b.onclick=async()=>{try{await get('team/remove',{email:b.dataset.removeMember});await account(root,c);}catch(e){b.textContent=e.message;}});
   mountForm(root,'leave',async()=>{await get('team/leave',{});location.reload();});
@@ -514,9 +526,18 @@ export async function renderTools(root,c){
     if(view==='plans'){
       const [plans,me,config]=await Promise.all([get('plans'),get('me'),get('config')]);
       const labels={seats:'团队席位',monitors:'并行监控上限',api:'每月 API 调用',generation:'每月生成次数',export_rows:'每日导出行数',detail_views:'每日详情浏览'};
-      root.innerHTML='<div class="tf-grid">'+Object.entries(plans).map(([plan,limits])=>
-        panel(plan.toUpperCase(),Object.entries(labels).map(([field,label])=>'<div class="tf-reading"><span>'+label+'</span><b>'+Number(limits[field])+'</b></div>').join('')+
-          (me.plan===plan?note('当前套餐'):'')+'<a class="btn" href="#account">'+(me.guest?'登录或注册':'账户设置')+'</a>')).join('')+'</div>'+
+      const uses={free:"个人试用，完成选品与单张试做",pro:"高频制作，扩展监控与导出",team:"多人复核，共享工作区与额度"};
+      const remaining=Math.max(0,me.limits.generation-(me.usage.generation||0));
+      const action=plan=>{
+        if (me.guest) return '<a class="btn" href="#account?resume=plans">'+localMessage("登录或注册")+'</a>';
+        if (!config.billing.configured || me.role!=="owner" || plan==="free" || me.plan!=="free")
+          return '<a class="btn" href="#account?section=subscription">'+localMessage("账户设置")+'</a>';
+        return '<a class="btn primary" href="#account?section=subscription&plan='+plan+'">'+localMessage("查看订阅选项")+'</a>';
+      };
+      root.innerHTML='<div class="plan-intro"><b>'+localMessage("本月剩余生成次数")+'　'+remaining+' / '+me.limits.generation+'</b><p>'+
+        localMessage("云端场景图按任务占用次数，视频复刻分阶段计次。外部服务费用另计。")+'</p></div><div class="tf-grid plan-options">'+Object.entries(plans).map(([plan,limits])=>
+        panel(plan.toUpperCase(),note(localMessage(uses[plan]))+Object.entries(labels).map(([field,label])=>'<div class="tf-reading"><span>'+label+'</span><b>'+Number(limits[field])+'</b></div>').join('')+
+          (me.plan===plan?note('当前套餐'):'')+action(plan))).join('')+'</div>'+
         note(config.billing.configured?'实际价格以结账页面为准。':'当前部署尚未开通支付。');
       return;
     }

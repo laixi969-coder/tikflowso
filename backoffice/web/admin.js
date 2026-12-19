@@ -102,10 +102,33 @@ export async function renderAdmin(root, initialTab='dashboard'){
   }
   function weeklyReport(){
     const pct=value=>value==null?'—':value+'%';
+    const rate=(n,d)=>d?`${n} / ${d} · ${pct(Math.round(10000*n/d)/100)}`:'—';
+    const usd=n=>n==null?'—':'$'+(n/1e6).toFixed(6);
+    const summary=(key,labels,values)=>{
+      const cohorts={demo:'演示数据',imported:'导入数据',other:'无榜单来源',home:'首次访问首页',intro:'产品介绍链接'};
+      const rows=(weekly[key]||[]).map(r=>'<tr data-cohort="'+e(r.cohort)+'"><td>'+e(cohorts[r.cohort])+'</td>'+
+        values(r).map(v=>'<td>'+e(v)+'</td>').join('')+'</tr>').join('');
+      if(!rows)return '<p>本期暂无记录</p>';
+      return '<div class="table-wrap"><table class="records" data-weekly-'+key+'><thead><tr>'+
+        [key==='entries'?'入口':'数据来源',...labels].map(v=>'<th>'+e(v)+'</th>').join('')+'</tr></thead><tbody>'+rows+'</tbody></table></div>';
+    };
     return '<section class="panel ca-editor"><h2>研究周报</h2><form data-weekly><label>统计截止日（UTC）<input required name="date" type="date" value="'+e(weekly.end)+'"></label><button class="btn">查看周报</button></form><p>'+e(weekly.start)+' — '+e(weekly.end)+'</p>'+
       '<div class="table-wrap"><table class="records" data-weekly-research><thead><tr>'+['数据来源','活跃工作区','首次完成选品','首次完成占比','跨日复访','跨日复访占比','首次打开商品榜','五分钟内完成','五分钟完成率'].map(v=>'<th>'+e(v)+'</th>').join('')+'</tr></thead><tbody>'+
       weekly.items.map(r=>'<tr data-cohort="'+r.cohort+'"><td data-ui-label>'+(r.cohort==='demo'?'演示数据':'导入数据')+'</td>'+[r.active,r.first_completed,pct(r.first_completed_pct),r.repeat_days,pct(r.repeat_pct),r.first_starts,r.within_300s,pct(r.within_300s_pct)].map(v=>'<td>'+e(v)+'</td>').join('')+'</tr>').join('')+
-      '</tbody></table></div><p>活跃指查看过商品榜或详情，或在当天完成选品。完成选品指同一研究窗口查榜和详情后，收藏商品、保存判断或导出榜单。跨日复访按本周至少两个研究日统计。</p><p>五分钟完成率以本周首次打开该类来源商品榜的工作区为分母，包含未完成者。自首次入榜计满 300 秒，跨 UTC 截止日的完成仍计入首访周。</p></section>';
+      '</tbody></table></div><p>活跃指查看过商品榜或详情，或在当天完成选品。完成选品指同一研究窗口查榜和详情后，收藏商品、保存判断或导出榜单。跨日复访按本周至少两个研究日统计。</p><p>五分钟完成率以本周首次打开该类来源商品榜的工作区为分母，包含未完成者。自首次入榜计满 300 秒，跨 UTC 截止日的完成仍计入首访周。</p>'+
+      '<h2>官网首次体验</h2>'+summary('entries',['访客','切榜后做判断','直接做判断','进入工作台'],
+        r=>[r.visitors,rate(r.switched,r.visitors),rate(r.direct,r.visitors),rate(r.board,r.visitors)])+
+      '<p>按访客身份首次打开演示的入口分组。只记同一会话首次进入的页面。演示切榜不会计为打开商品榜。</p>'+
+      '<h2>从选品判断到制作</h2>'+summary('outcomes',['五分钟内保存判断 / 首访','本周保存判断的工作区','七日内复核 / 已满七日','提交制作 / 保存判断','入榜至保存中位用时'],
+        r=>[rate(r.decided,r.starts),r.owners,rate(r.reviewed,r.mature),rate(r.submitted,r.owners),r.median_seconds==null?"—":r.median_seconds+" 秒"])+
+      '<p>按工作区去重。五分钟内需查榜、查看同一窗口的商品并保存理由。复核要求在另一个 UTC 日主动比对该组首次保存的判断，给足七日后归入保存周。提交制作指本周保存后提交同来源、市场、商品的场景图或微动任务。只看预览、报价不计入。中位用时只计本周首次入榜并在本周保存的工作区。</p>'+
+      '<h2>从素材方案到交付</h2>'+summary('creation',['登录续作 / 访客预览','登录后预览','确认提交 / 预览','通过 / 提交','导出 / 通过','权益升级 / 预览'],
+        r=>[rate(r.resumed,r.guests),r.previews,rate(r.submitted,r.previews),rate(r.approved,r.submitted),
+          rate(r.exported,r.approved),r.upgraded==null?'—':rate(r.upgraded,r.previews)])+
+      '<p>访客按会话去重，登录后须重开同一商品和研究范围。登录后按工作区去重，跟踪本周同款任务及导出，按当前审核状态统计。升级按预览后经订阅服务确认的权益提升统计，可含试用，不代表实收或归因。支付未配置时留空。</p>'+
+      '<h2>商品素材成本 · USD</h2>'+summary('production',['任务','当前通过或采用','已导出','已计量费用','待结或未知任务','每件通过素材成本'],
+        r=>[r.jobs,r.approved,r.exported,usd(r.charged_micros),r.unsettled,usd(r.unit_micros)])+
+      '<p>按场景图和微动提交周统计，取消除外。已计量费用包含失败与重试，按当前通过件数分摊。存在个人平台、在途、未计量任务或无通过件时，单件成本留空。审核、导出和结算进度会更新过往周报。</p></section>';
   }
   async function poll(){
     clearTimeout(timer);

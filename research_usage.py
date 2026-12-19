@@ -1,5 +1,6 @@
 """Weekly research adoption, measured with first-party workspace actions."""
 from datetime import date, datetime, timedelta, timezone
+from statistics import median
 import time
 
 
@@ -18,7 +19,21 @@ def init(db):
           PRIMARY KEY(owner,source,market,cutoff,days,day,item)) WITHOUT ROWID;
         CREATE INDEX IF NOT EXISTS research_week ON research_days(day,cohort,owner);
         CREATE INDEX IF NOT EXISTS research_completed ON research_runs(day,owner,source) WHERE finished IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS research_entries(
+          actor INTEGER PRIMARY KEY, session TEXT NOT NULL, origin TEXT NOT NULL, opened INTEGER NOT NULL,
+          first_sort TEXT NOT NULL, switched INTEGER DEFAULT 0, destination TEXT, entered INTEGER);
+        CREATE INDEX IF NOT EXISTS entries_by_date ON research_entries(opened);
+        CREATE TABLE IF NOT EXISTS research_previews(
+          actor INTEGER NOT NULL, owner INTEGER NOT NULL, session TEXT NOT NULL, guest INTEGER NOT NULL,
+          source TEXT NOT NULL, market TEXT NOT NULL, product TEXT NOT NULL, cutoff TEXT NOT NULL,
+          days INTEGER NOT NULL, opened INTEGER NOT NULL, resumed INTEGER,
+          PRIMARY KEY(actor,session,guest,source,market,product,cutoff,days,opened)) WITHOUT ROWID;
+        CREATE INDEX IF NOT EXISTS previews_by_date ON research_previews(opened);
+        CREATE INDEX IF NOT EXISTS previews_by_session ON research_previews(session);
+        CREATE INDEX IF NOT EXISTS research_started ON research_runs(started);
     """)
+    if "decision_at" not in {r[1] for r in db.execute("PRAGMA table_info(research_runs)")}:
+        db.execute("ALTER TABLE research_runs ADD COLUMN decision_at INTEGER")
 
 
 def record(db,owner,scope,action,item="",moment=None):
@@ -31,21 +46,27 @@ def record(db,owner,scope,action,item="",moment=None):
     if action in ("list","detail"):
         db.execute("INSERT OR IGNORE INTO research_days VALUES(?,?,?)",(owner,cohort,day))
     if action=="list":
-        db.execute("INSERT OR IGNORE INTO research_runs VALUES(?,?,?,?,?,?,?,NULL)",(*window,day,stamp))
+        db.execute("INSERT OR IGNORE INTO research_runs(owner,source,market,cutoff,days,day,started) VALUES(?,?,?,?,?,?,?)",(*window,day,stamp))
         return
-    eligible=match_window+" AND (day=? OR started BETWEEN ? AND ?) AND finished IS NULL"
+    eligible=match_window+" AND (day=? OR started BETWEEN ? AND ?)"
     args=(*window,day,stamp-300,stamp)
     if action=="detail":
         db.execute(f"""INSERT OR IGNORE INTO research_details
             SELECT owner,source,market,cutoff,days,day,? FROM research_runs
             WHERE {eligible} ORDER BY day DESC LIMIT 1""",(item,*args))
         return
-    if action not in ("save","export"):raise ValueError("Unknown research action")
+    if action not in ("save","export","decision"):raise ValueError("Unknown research action")
     # A newly opened list after midnight must not hide a qualifying detail from the preceding run.
     joined="research_runs JOIN research_details USING(owner,source,market,cutoff,days,day)"
-    if action=="save":
+    if action!="export":
         eligible+=" AND item=?"
         args=(*args,item)
+    if action=="decision":
+        # A prior favorite/export may already have completed the broad funnel.
+        db.execute(f"""UPDATE research_runs SET decision_at=? WHERE {match_window} AND decision_at IS NULL
+            AND day IN (SELECT day FROM {joined} WHERE {eligible} AND started<=?)""",
+            (stamp,*window,*args,stamp))
+    eligible+=" AND finished IS NULL"
     completed=db.execute(f"""UPDATE research_runs SET finished=? WHERE {match_window} AND finished IS NULL
         AND day=(SELECT day FROM {joined} WHERE {eligible} ORDER BY day DESC LIMIT 1)
         RETURNING day""",(stamp,*window,*args)).fetchone()
@@ -53,12 +74,38 @@ def record(db,owner,scope,action,item="",moment=None):
         db.execute("INSERT OR IGNORE INTO research_days VALUES(?,?,?)",(owner,cohort,event_day))
 
 
-def weekly(db,as_of=None):
+def visit(db,actor,session,params,destination=None):
+    """Observe first entry separately from intentional product research."""
+    stamp=int(time.time())
+    if destination:
+        db.execute("""UPDATE research_entries SET destination=?,entered=? WHERE actor=? AND session=?
+            AND destination IS NULL""",(destination,stamp,actor,session))
+        return
+    origin="home" if params.get("origin")=="home" else "intro"
+    sort="sales" if params.get("sort")=="sales" else "gmv"
+    db.execute("""INSERT INTO research_entries(actor,session,origin,opened,first_sort) VALUES(?,?,?,?,?)
+        ON CONFLICT(actor) DO UPDATE SET switched=1 WHERE session=excluded.session AND destination IS NULL
+          AND first_sort!=excluded.first_sort""",(actor,session,origin,stamp,sort))
+
+
+def preview(db,actor,owner,session,guest,scope,product):
+    stamp=int(time.time())
+    window=(scope["source"],scope["market"],product,scope["date"],scope["days"])
+    if not guest:
+        db.execute("""UPDATE research_previews SET resumed=? WHERE session=? AND guest=1 AND resumed IS NULL
+            AND source=? AND market=? AND product=? AND cutoff=? AND days=?""",(stamp,session,*window))
+    db.execute("INSERT OR IGNORE INTO research_previews VALUES(?,?,?,?,?,?,?,?,?,?,NULL)",
+               (actor,owner,session,int(guest),*window,stamp))
+
+
+def weekly(db,as_of=None,*,billing_enabled=False):
     end=date.fromisoformat(as_of) if as_of else datetime.now(timezone.utc).date()
     start=end-timedelta(days=end.weekday())
     first_stamp=int(datetime(start.year,start.month,start.day,tzinfo=timezone.utc).timestamp())
     stop_stamp=first_stamp+((end-start).days+1)*86400
     rows=[]
+    outcomes=[]
+    now=int(time.time())
     for cohort in ("demo","imported"):
         days=dict(db.execute("""SELECT owner,COUNT(*) FROM research_days WHERE day BETWEEN ? AND ? AND cohort=?
                                 GROUP BY owner""",(start.isoformat(),end.isoformat(),cohort)))
@@ -66,11 +113,12 @@ def weekly(db,as_of=None):
             AND (source='demo')=? GROUP BY owner""",(stop_stamp,cohort=="demo"))
         completed=sum(stamp>=first_stamp for owner,stamp in first if owner in days)
         repeat=sum(n>=2 for n in days.values())
-        new_starts,within_five=db.execute("""WITH first_visits AS (
-            SELECT owner,MIN(started) AS first_start,
+        new_starts,within_five,decided=db.execute("""WITH first_visits AS (
+            SELECT owner,MIN(started) AS first_start,MIN(decision_at) AS first_decision,
                    MIN(CASE WHEN finished < ? THEN finished END) AS first_finish
             FROM research_runs WHERE (source='demo')=? AND started<? GROUP BY owner
-        ) SELECT COUNT(*),COUNT(CASE WHEN first_finish-first_start BETWEEN 0 AND 300 THEN 1 END)
+        ) SELECT COUNT(*),COUNT(CASE WHEN first_finish-first_start BETWEEN 0 AND 300 THEN 1 END),
+            COUNT(CASE WHEN first_decision-first_start BETWEEN 0 AND 300 THEN 1 END)
           FROM first_visits WHERE first_start>=? AND first_start<?""",
           (stop_stamp+300,cohort=="demo",stop_stamp+300,first_stamp,stop_stamp)).fetchone()
         def share(n):
@@ -78,4 +126,116 @@ def weekly(db,as_of=None):
         rows.append({"cohort":cohort,"active":len(days),"first_completed":completed,"first_completed_pct":share(completed),
                      "repeat_days":repeat,"repeat_pct":share(repeat),"first_starts":new_starts,
                      "within_300s":within_five,"within_300s_pct":round(100*within_five/new_starts,2) if new_starts else None})
-    return {"start":start.isoformat(),"end":end.isoformat(),"items":rows}
+        durations=[r[0] for r in db.execute("""SELECT MIN(decision_at)-MIN(started) FROM research_runs
+            WHERE (source='demo')=? AND started<? GROUP BY owner
+            HAVING MIN(started)>=? AND MIN(decision_at)<?""",(cohort=="demo",stop_stamp,first_stamp,stop_stamp))]
+        outcomes.append({"cohort":cohort,"starts":new_starts,"decided":decided,
+                         "median_seconds":median(durations) if durations else None,
+                         **decision_outcomes(db,cohort,first_stamp,stop_stamp,now)})
+    return {"start":start.isoformat(),"end":end.isoformat(),"items":rows,"outcomes":outcomes,
+            "production":production(db,first_stamp,stop_stamp),
+            "entries":entries(db,first_stamp,stop_stamp),
+            "creation":creation(db,first_stamp,stop_stamp,billing_enabled)}
+
+
+def decision_outcomes(db,cohort,start,stop,now):
+    # Window membership comes from the saved decision. Reviews get seven full days of follow-up.
+    owners,mature,reviewed,created=db.execute("""
+        WITH decisions AS (
+          SELECT owner,source,created,reviewed,json_extract(evidence,'$.market') AS market,
+                 json_extract(evidence,'$.product') AS product,
+                 NOT EXISTS(SELECT 1 FROM research_decisions prev WHERE prev.owner=d.owner AND prev.id<d.id
+                    AND (prev.source='demo')=:demo) AS first_save
+          FROM research_decisions d WHERE created>=:start AND created<:stop AND (source='demo')=:demo
+        ), workspaces AS (
+          SELECT owner,MAX(first_save AND created+604800<=:now) AS mature,
+            MAX(first_save AND created+604800<=:now AND COALESCE(reviewed<=created+604800,0)) AS reviewed,
+            MAX(EXISTS(
+              SELECT 1 FROM content_jobs j WHERE j.owner=d.owner AND j.created>=d.created AND j.created<:stop
+              AND json_extract(j.spec,'$.kind') IN ('still','motion')
+              AND json_extract(j.spec,'$.source')=d.source AND json_extract(j.spec,'$.market')=d.market
+              AND json_extract(j.spec,'$.product')=d.product
+            )) AS submitted
+          FROM decisions d GROUP BY owner
+        ) SELECT COUNT(*),TOTAL(mature),TOTAL(reviewed),TOTAL(submitted) FROM workspaces
+    """,{"start":start,"stop":stop,"now":now,"demo":cohort=="demo"}).fetchone()
+    return {"owners":owners,"mature":int(mature),"reviewed":int(reviewed),"submitted":int(created)}
+
+
+def production(db,start,stop):
+    """Attribute all attempts to the submit week. Never mistake a reservation for metered spend."""
+    rows=db.execute("""
+        WITH jobs AS (
+          SELECT j.id,j.owner,j.state,j.output,
+            CASE json_extract(j.spec,'$.source') WHEN 'demo' THEN 'demo' WHEN '' THEN 'other'
+              ELSE 'imported' END AS cohort,
+            json_extract(j.spec,'$.provider.reserve') IS NULL AS private
+          FROM content_jobs j WHERE j.created>=? AND j.created<?
+            AND json_extract(j.spec,'$.kind') IN ('still','motion') AND j.state!='cancelled'
+        ), costs AS (
+          SELECT j.id,j.owner,j.output,j.cohort,
+            SUM(CASE WHEN c.state='metered' THEN c.charged ELSE 0 END) AS charged,
+            (j.private OR j.state NOT IN ('done','failed') OR COUNT(c.id)=0
+              OR COUNT(c.id)!=COUNT(CASE WHEN c.state='metered' THEN 1 END)) AS incomplete
+          FROM jobs j LEFT JOIN cost_attempts a ON a.output=j.id
+            LEFT JOIN model_calls c ON c.attempt_id=a.id AND c.owner=j.owner
+          GROUP BY j.id
+        )
+        SELECT cohort,COUNT(*),SUM(charged),SUM(incomplete),
+          COUNT(DISTINCT CASE WHEN m.state IN ('approved','adopted') THEN m.id END),
+          COUNT(DISTINCT CASE WHEN m.exported IS NOT NULL THEN m.id END)
+        FROM costs LEFT JOIN content_assets m ON m.id=costs.output AND m.owner=costs.owner
+        GROUP BY cohort ORDER BY cohort
+    """,(start,stop))
+    return [{"cohort":cohort,"jobs":jobs,"charged_micros":charged,"unsettled":unknown,
+             "approved":approved,"exported":exported,
+             "unit_micros":(charged+approved//2)//approved if approved and not unknown else None}
+            for cohort,jobs,charged,unknown,approved,exported in rows]
+
+
+def entries(db,start,stop):
+    return [{"cohort":origin,"visitors":visitors,"switched":switched,"direct":direct,"board":board}
+            for origin,visitors,switched,direct,board in db.execute("""
+        SELECT origin,COUNT(*),
+          COUNT(CASE WHEN entered<? AND destination='detail' AND switched=1 THEN 1 END),
+          COUNT(CASE WHEN entered<? AND destination='detail' AND switched=0 THEN 1 END),
+          COUNT(CASE WHEN entered<? AND destination='dashboard' THEN 1 END)
+        FROM research_entries WHERE opened>=? AND opened<? GROUP BY origin
+    """,(stop,stop,stop,start,stop))]
+
+
+def creation(db,start,stop,billing_enabled):
+    # Session handoff is separate from signed-in workspace counts. Do not link a guest to an account.
+    result=[]
+    for demo in (True,False):
+        args={"start":start,"stop":stop,"demo":demo}
+        guests,resumed=db.execute("""
+            SELECT COUNT(DISTINCT session),COUNT(DISTINCT CASE WHEN resumed<:stop THEN session END)
+            FROM research_previews WHERE guest=1 AND opened>=:start AND opened<:stop AND (source='demo')=:demo
+        """,args).fetchone()
+        users,submitted,approved,exported=db.execute("""
+            WITH products AS (
+              SELECT owner,source,market,product,MIN(opened) AS opened FROM research_previews
+              WHERE guest=0 AND opened>=:start AND opened<:stop AND (source='demo')=:demo
+              GROUP BY owner,source,market,product
+            )
+            SELECT COUNT(DISTINCT p.owner),COUNT(DISTINCT j.owner),
+              COUNT(DISTINCT CASE WHEN m.state IN ('approved','adopted') THEN p.owner END),
+              COUNT(DISTINCT CASE WHEN m.state IN ('approved','adopted') AND m.exported<:stop THEN p.owner END)
+            FROM products p LEFT JOIN content_jobs j ON p.owner=j.owner AND j.created>=p.opened AND j.created<:stop
+              AND json_extract(j.spec,'$.kind') IN ('still','motion')
+              AND json_extract(j.spec,'$.source')=p.source AND json_extract(j.spec,'$.market')=p.market
+              AND json_extract(j.spec,'$.product')=p.product
+            LEFT JOIN content_assets m ON m.owner=j.owner AND j.output=m.id
+        """,args).fetchone()
+        upgrades=None
+        if billing_enabled:
+            upgrades=db.execute("""
+                SELECT COUNT(DISTINCT p.owner) FROM research_previews p JOIN billing_events b
+                  ON p.owner=b.user_id AND b.upgraded=1 AND b.processed_at>=p.opened AND b.processed_at<:stop
+                WHERE p.guest=0 AND p.opened>=:start AND p.opened<:stop AND (p.source='demo')=:demo
+            """,args).fetchone()[0]
+        result.append({"cohort":"demo" if demo else "imported","guests":guests,"resumed":resumed,
+                       "previews":users,"submitted":submitted,"approved":approved,"exported":exported,
+                       "upgraded":upgrades})
+    return result
