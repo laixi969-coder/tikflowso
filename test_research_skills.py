@@ -123,8 +123,10 @@ class PurchaseEvidence(unittest.TestCase):
             {"text":"未来的评价", "date":"2026-12-01"},
         ]
         analytics.import_rows(cls.db,[
-            dict(row,kind="products",id="shirt",name="通勤衬衫",price=99,creator_id="writer",profile={"reviews":reviews}),
-            dict(row,kind="creators",id="writer",name="试衣笔记"),
+            dict(row,kind="products",id="shirt",name="通勤衬衫",price=99,creator_id="writer",shop_id="store",profile={"reviews":reviews}),
+            dict(row,kind="creators",id="writer",name="试衣笔记",views=1500),
+            dict(row,kind="shops",id="store",name="生活馆",orders=5,refund_units=2),
+            dict(row,kind="products",id="lamp",name="智能台灯",sales=1),
             dict(row,kind="products",id="bag",name="手提包",sales=1,profile={"reviews":[{"text":"运费多少钱？"}]}),
         ],cls.scope["source"],shared=True)
 
@@ -303,18 +305,12 @@ class PurchaseEvidence(unittest.TestCase):
             self.assertEqual(send.call_count,3)
 
     def test_partial_store_data_and_attribution_boundaries(self):
-        from qa.purchase_cases import fixture, SCOPE
-        db = fixture()
-        self.addCleanup(db.close)
-        with patch.object(studio,"model_configured",return_value=False):
-            def ask(key):
-                return studio.generate(db,dict(SCOPE,tool="agent",skill=key,text=research_skills.SKILLS[key][-2]))["result"]
-            shop = ask("shop_plan")
-            self.assertIn("订单 5 笔，退款 2 件",shop)
-            self.assertNotIn("40%",shop)
-            self.assertIn("暂不据此扩大投放",shop)
-            self.assertIn("不能把同期销量算给达人",ask("trending"))
-            self.assertIn("保留不适用的情形",ask("creator_fit"))
+        shop = self.ask("shop_plan")["result"]
+        self.assertIn("订单 5 笔，退款 2 件",shop)
+        self.assertNotIn("40%",shop)
+        self.assertIn("暂不据此扩大投放",shop)
+        self.assertIn("不能把同期销量算给达人",self.ask("trending")["result"])
+        self.assertIn("保留不适用的情形",self.ask("creator_fit")["result"])
 
     def test_cloud_cannot_add_a_quote_or_new_order_counts(self):
         with patch.object(studio,"destination",return_value="model"), \
@@ -330,20 +326,14 @@ class PurchaseEvidence(unittest.TestCase):
 
     def test_spoken_rewrite_cannot_replace_the_planned_shots(self):
         comments = "家里断网还能正常开灯吗？"
-        from qa.purchase_cases import fixture, SCOPE
-        db = fixture()
-        self.addCleanup(db.close)
-        params = dict(SCOPE,tool="agent",skill="video_script",focus="lamp",comments=comments,
-                      text=research_skills.SKILLS["video_script"][-2])
         with patch.object(studio,"destination",return_value="model"), \
              patch.object(studio.model_spend,"policy",return_value={"history":False,"comments":True}), \
-             patch.object(studio,"model_configured",return_value=True), \
              patch.object(studio,"infer",side_effect=[
                  "0–3 秒｜屏幕亮起\n3–9 秒｜显示断网\n9–12 秒｜亮灯\n12–15 秒｜音乐渐停",
                  "真的断网了吗？\n先看设备型号。\n断网标志在哪？\n再试着开灯。",
              ]):
-            rejected = studio.generate(db,params)
-            accepted = studio.generate(db,params)
+            rejected = self.ask("video_script",comments,focus="lamp",cloud=True)
+            accepted = self.ask("video_script",comments,focus="lamp",cloud=True)
         for answer in (rejected, accepted):
             self.assertNotIn("屏幕",answer["draft"])
             self.assertIn("同版本设备断开外网后的连续操作与结果",answer["draft"])
@@ -371,13 +361,8 @@ class PurchaseEvidence(unittest.TestCase):
     def test_missing_creator_link_is_distinct_from_missing_sales(self):
         with patch.object(studio,"destination",return_value="model"), \
              patch.object(studio.model_spend,"policy",return_value={"history":False,"comments":True}), \
-             patch.object(studio,"model_configured",return_value=True), \
              patch.object(studio,"infer",return_value="未记录其关联的销量或GMV数据，因此无法筛选。"):
-            from qa.purchase_cases import fixture, SCOPE
-            db = fixture()
-            self.addCleanup(db.close)
-            result = studio.generate(db,dict(SCOPE,tool="agent",skill="creator_fit",
-                                             text=research_skills.SKILLS["creator_fit"][-2]))
+            result = self.ask("creator_fit",cloud=True)
         self.assertIn("模型依据待核验",result["mode"])
         self.assertIn("销量 7",result["result"])
         self.assertIn("关联内容 · 未记录",result["result"])
