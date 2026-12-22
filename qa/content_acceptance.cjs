@@ -34,6 +34,7 @@ async function verify(base, page) {
     market: 'US',
     sales: 2,
     gmv: 200,
+    profile: { reviews: [{ text: '担心袖长，尺码怎么选？' }] },
   };
   const { source } = await post(page, base, 'import', { source: 'studio', rows: [product] });
   await page.goto(
@@ -58,6 +59,15 @@ async function verify(base, page) {
   try {
     await field('product').waitFor();
     assert.equal(await field('product').inputValue(), product.id);
+    const hint=page.locator('[data-shot-hint]');
+    assert.match(await hint.innerText(),/量尺起止点/);
+    assert.doesNotMatch(await hint.innerText(),/担心袖长/);
+    await field('product').fill('another-coat');
+    await field('product').blur();
+    assert.ok(await hint.isHidden());
+    await field('product').fill(product.id);
+    await field('product').blur();
+    assert.ok(await hint.isVisible());
     assert.ok((await page.locator('[data-context]').textContent()).includes(source));
     await field('sku').fill('coat-black');
     await field('consent').check();

@@ -47,11 +47,11 @@ const fileTypes = 'image/png,image/jpeg,image/webp';
 export async function renderContent(root, c, { get, esc, download }) {
   const product = c.params.product_id || '';
   const context = {source:c.source,market:c.market,date:c.date,days:c.days,product_id:product};
-  const [me,brief] = await Promise.all([get('me'),product ? get('product-brief?'+new URLSearchParams(context)) : null]);
+  const [me,brief] = await Promise.all([get('me'),product ? get('product-brief?'+new URLSearchParams({...context,locale:document.documentElement.lang})) : null]);
   const en=document.documentElement.lang==='en-US';
   const t=(zh,english)=>en?english:zh;
-  const hint=brief?.category?.includes("数码") ? t("先拍桌面全景，再展示接口和佩戴或使用动作。","Start wide, then show a detail and how to use it.") :
-    t("先交代使用场景，再拍材质细节，最后用手持或实物对照交代尺寸。","Show the setting, a close-up of the finish and an object for scale.");
+  const hint=brief?.shot_hint || (brief?.category?.includes("数码") ? t("先拍桌面全景，再展示接口和佩戴或使用动作。","Start wide, then show a detail and how to use it.") :
+    t("先交代使用场景，再拍材质细节，最后用手持或实物对照交代尺寸。","Show the setting, a close-up of the finish and an object for scale."));
   if (me.guest) {
     const signin=esc("#account?"+new URLSearchParams({resume:"content",...context}));
     root.innerHTML=`<section class="panel brief-preview"><div>
@@ -323,7 +323,7 @@ export async function renderContent(root, c, { get, esc, download }) {
       <p>${esc([a.market, m.platform, m.product, m.origin, m.page ? '第 ' + m.page + ' 页' : '', m.scene, a.exported ? '首次导出 ' + new Date(a.exported * 1000).toLocaleString() : '', m.provider?.label, m.work ? '源作品 ' + m.work + ' v' + m.revision : '', a.expires ? '授权至 ' + a.expires : ''].filter(Boolean).join(' · '))}</p>
       <details><summary>制作记录与文件指纹</summary><p>${esc(m.prompt)}</p><code>${esc(a.digest)}</code></details>
       <div class="tf-form"><label>质检备注<input maxlength="500" value="${esc(m.note)}"></label>
-      <label class="ct-check"><input type="checkbox">已核验款色、数量、细节、品牌、肖像和授权范围，视频已检查首中尾帧</label></div>
+      <label class="ct-check"><input type="checkbox">已核验款色、数量、细节、品牌、肖像和授权范围，视频已检查首中尾帧。生成画面仅作示意，不作性能证明</label></div>
       <div class="ct-line">${btn('approved', '通过', true) + btn('rejected', '退回') + btn('adopted', '采用') + btn('file', '下载原尺寸') + btn('revoke', '撤销授权') + btn('delete', '删除素材')}</div><output role="status"></output>`;
     root.append(d);
     d.onclose = () => d.remove();

@@ -5,6 +5,7 @@ const copy={
   library:['研究模板','Research templates'],all:['全部模板','All templates'],general:['自由提问','Free question'],
   question:['研究问题','Research question'],focus:['对象名称、ID 或品类（可选）','Object name, ID or category (optional)'],
   comments:['已授权的评论，每行一条（可选）','Authorized comments, one per line (optional)'],
+  productComments:['首款候选商品的已授权评论，每行一条。留空使用商品评价。','Authorized comments for the first product, one per line. Leave blank to use product reviews.'],
   run:['查询数据','Run query'],runSkill:['运行模板','Run template'],edit:['编辑并下载草稿','Edit and download draft'],
   download:['下载文本','Download text'],draft:['工作草稿','Working draft'],
   local:['本地模板按所选对象、市场和日期查询。可用筛选字段限定对象，再编辑生成的草稿。','Local templates use the selected objects, market and dates. Set the object filter to narrow the results, then edit the generated draft.'],
@@ -35,13 +36,14 @@ export async function renderChat(root,c,{get,form,panel,esc,scopeFor,mountForm,s
     '<div data-turns></div>'+form('gen',
       '<div class="tf-inline">'+questions.map((_,i)=>'<button type="button" class="btn" data-question="'+i+'"></button>').join('')+'</div>'+
       '<div data-skill-fields hidden><div class="tf-inline"><strong data-selected-skill></strong><button class="btn" type="button" data-clear-skill>'+label('general')+'</button></div>'+
-      '<label>'+label('focus')+'<input name="focus" maxlength="150"></label>'+
+      '<label>'+label('focus')+'<input name="focus" maxlength="160"></label>'+
       '<label data-comments-field hidden>'+label('comments')+'<textarea rows="4" name="comments" maxlength="6000"></textarea></label></div>'+
       '<label>'+label('question')+'<textarea name="text" rows="3" maxlength="8000" required></textarea></label>'+
       '<p class="muted tf-note">'+label(config.model?'cloud':'local')+'</p>',word('run'))) +
     panel(label('library'),'<div class="tf-inline" data-groups></div><div class="research-skill-grid" data-skill-grid></div>');
   const select=root.querySelector('[data-history]'),newChat=root.querySelector('[data-new]'),turns=root.querySelector('[data-turns]');
   const input=root.querySelector('[name=text]'),focus=root.querySelector('[name=focus]'),comments=root.querySelector('[name=comments]');
+  let productId=c.params?.product_id;
   const send=root.querySelector('button[type=submit]'),output=root.querySelector('output');
   for(const h of history.items)select.add(new Option(h.title,h.id));
   function renderLibrary(){
@@ -56,18 +58,22 @@ export async function renderChat(root,c,{get,form,panel,esc,scopeFor,mountForm,s
     const before=skills.get(active),skill=skills.get(id);
     active=skill?id:'';
     root.querySelector('[data-skill-fields]').hidden=!skill;
-    root.querySelector('[data-comments-field]').hidden=id!=='interest';
+    const field=root.querySelector('[data-comments-field]');
+    field.hidden=!skill?.comments;
+    const commentLabel=field.querySelector('span');
+    commentLabel.dataset.chatLabel=id==='interest'?'comments':'productComments';
+    commentLabel.textContent=word(commentLabel.dataset.chatLabel);
     root.querySelector('[data-selected-skill]').textContent=skill?groups.get(skill.group)[lang()]+' · '+skill.title[lang()]:'';
     send.textContent=word(skill?'runSkill':'run');
     if(replaceText){
-      if(skill||before){input.value=skill?skill.prompt[lang()]:'';focus.value='';comments.value='';}
+      if(skill||before){input.value=skill?skill.prompt[lang()]:'';focus.value=skill?.kind==='products'?productId||'':'';comments.value='';}
     }
     renderLibrary();
   }
   function renderTurns(){
     turns.innerHTML=loaded.map((a,i)=>{
       const refs=(a.references||[]).filter(r=>r.href?.startsWith('#')).map(r=>'<a href="'+esc(r.href)+'">'+esc(r.label)+'</a>').join(' · ');
-      const draft=a.skill?'<details class="research-draft"><summary>'+esc(word('edit'))+'</summary><label>'+esc(word('draft'))+'<textarea rows="9" data-draft="'+i+'">'+esc(edits.get(i)??a.result)+'</textarea></label>'+
+      const draft=a.skill&&!a.needs_input?'<details class="research-draft"><summary>'+esc(word('edit'))+'</summary><label>'+esc(word('draft'))+'<textarea rows="9" data-draft="'+i+'">'+esc(edits.get(i)??a.draft??a.result)+'</textarea></label>'+
         '<button type="button" class="btn" data-download-draft="'+i+'">'+esc(word('download'))+'</button></details>':'';
       return '<article class="research-turn"><h3>'+esc(a.question)+'</h3><small>'+esc([a.scope.source,a.scope.market,a.scope.date,a.scope.days+' '+word('day'),a.mode].filter(Boolean).join(' · '))+'</small>'+
         '<p data-source-text>'+esc(a.result)+'</p>'+refs+draft+'</article>';
@@ -78,7 +84,8 @@ export async function renderChat(root,c,{get,form,panel,esc,scopeFor,mountForm,s
     const button=e.target.closest('[data-download-draft]');
     if(!button)return;
     const i=Number(button.dataset.downloadDraft),a=loaded[i];
-    const lines=[edits.get(i)??a.result,...(a.references||[]).map(r=>r.label+' '+new URL(r.href,location.href).href)];
+    const lines=[edits.get(i)??a.draft??a.result];
+    if(!a.draft)lines.push(...(a.references||[]).map(r=>r.label+' '+new URL(r.href,location.href).href));
     const url=URL.createObjectURL(new Blob([lines.join('\n')],{type:'text/plain;charset=utf-8'}));
     const anchor=document.createElement('a');anchor.href=url;anchor.download='tikflowso-'+a.skill+'.txt';anchor.click();
     setTimeout(()=>URL.revokeObjectURL(url),1000);
@@ -105,7 +112,7 @@ export async function renderChat(root,c,{get,form,panel,esc,scopeFor,mountForm,s
   };
   root.querySelector('[data-clear-skill]').onclick=()=>{if(!send.disabled){selectSkill('');input.focus();}};
   async function switchChat(){
-    submitResearch=researchSender();
+    productId=null;submitResearch=researchSender();
     const token=++version;
     loaded=[];edits.clear();selectSkill('');renderTurns();input.value='';show(output,'');send.disabled=!!select.value;
     if(!select.value)return;
@@ -124,15 +131,16 @@ export async function renderChat(root,c,{get,form,panel,esc,scopeFor,mountForm,s
   mountForm(root,'gen',async(d,out)=>{
     select.disabled=newChat.disabled=true;
     try{
-      const params=active?{skill:active,focus:d.focus,...(active==='interest'?{comments:d.comments}:{})}:{};
+      const params=active?{skill:active,focus:d.focus,...(productId && productId===d.focus?{exact:true}:{}),...(skills.get(active)?.comments?{comments:d.comments}:{})}:{};
       const a=await submitResearch({...scopeFor(c),...params,text:d.text,locale:document.documentElement.lang,chat:select.value||null},
         body=>get('assistant/ask',body));
       if(!select.value){select.add(new Option(d.text.trim().slice(0,80),a.chat),1);select.value=String(a.chat);}
       loaded.push({...a,question:d.text});
-      if(!a.cloud_failed){selectSkill('');input.value='';}
+      if(!a.cloud_failed&&!a.needs_input){selectSkill('');input.value='';}
       renderTurns();show(out,a.mode);
     }finally{select.disabled=newChat.disabled=false;}
   });
   const requested=String(c.params?.chat||'');
+  if(!requested && productId && skills.get(c.params.skill)?.kind==='products')selectSkill(c.params.skill);
   if(requested&&history.items.some(h=>String(h.id)===requested)){select.value=requested;await switchChat();}
 }

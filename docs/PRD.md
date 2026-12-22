@@ -82,12 +82,12 @@ F01–F14 沿用[旧版编号](PRD-1.3.1.md)，F15–F22 拆出后来新增或�
 | ID | 功能及验收结果 | 实现入口 | 回归入口 |
 | --- | --- | --- | --- |
 | F09 | 监控和通知。区分数据滞后、阈值触发、时点观测；同任务同日去重。无外部渠道时可查站内信。扩容须可审批、到期及恢复 | `workspace.py`、`stream.py`、`notifications.py`、`monitor_capacity.py` | `test_monitor_capacity`、`test_integrations`、`test_prd10` |
-| F10 | 助手与创作。按当前范围回答并附引用，支持选题、脚本、标题、邀约、翻译、图片处理、视频拆解与字幕。区分本地模板、查询、转写与云端推理 | `studio.py`、`vision.py`、`transcription.py` | `test_vision`、`qa/vision_acceptance.cjs` |
+| F10 | 助手与创作。按当前范围回答并附引用，支持选题、脚本、标题、邀约、翻译、图片处理、视频拆解与字幕。区分本地模板、查询、转写与云端推理 | `studio.py`、`purchase.py`、`vision.py`、`transcription.py` | `test_research_skills`、`test_vision`、`qa/vision_acceptance.cjs` |
 | F11 | 费用计算和指南。由用户填写售价、成本、运费和比例费用，给出利润、利润率和盈亏平衡价。费率合计 100% 且固定成本为正时无平衡售价 | `web/tools.js`、`web/resource-center.js` | `qa/browser_acceptance.cjs` |
 | F12 | 团队、订阅和配额。注册、邀请、退出、订阅结账及客户门户。付款状态按有效订阅核定，重复或乱序回调不重复开通。服务未配置时明确说明 | `workspace.py`、`billing.py` | `test_billing`、`test_prd10` |
 | F13 | 开放平台。REST、CLI、MCP 使用同一组只读查询，密钥撤销与限流即时生效。扩展用当前标签页标识查找已入库对象 | `server.py`、`cli.py`、`extension/` | `test_clients`、`test_workflow` |
 | F14 | 合作与货盘。注册时自愿绑定推荐，退款和争议调整佣金，过期结算快照不能审批。货盘导出遵循筛选，授权过期附件不可下载 | `partnerships.py`、`settlement.py` | `test_partnerships`、`test_prd10` |
-| F17 | 研究助手。四类共 12 个中英文模板，区分自填评论、观测和建议。历史仅发起账户可见，切换对话后迟到的回答归还原会话 | `research_skills.py`、`assistant_chats.py`、`web/chat.js` | `test_research_skills`、`test_release_hardening`、`qa/assistant-eval/` |
+| F17 | 研究助手。四类共 12 个中英文模板，区分自填评论、观测、自述与建议。社区短文和视频脚本可单独下载草稿。历史仅发起账户可见，切换对话后迟到的回答归还原会话 | `research_skills.py`、`purchase.py`、`assistant_chats.py`、`web/chat.js` | `test_research_skills`、`test_release_hardening`、`qa/assistant_skills.cjs`、`qa/assistant-eval/` |
 | F18 | 视频和图文复刻。可用授权原片拆镜、选人、换品、试做与交付，也可从商品实拍制作场景图、图文或微动。对照审核后下载 | `web/remake.js`、`web/content.js`、`remake/works.py`、`remake/content.py` | `test_remake`、`test_content`、`qa/content_acceptance.cjs` |
 
 ### 平台与数据保护
@@ -142,6 +142,8 @@ F01–F14 沿用[旧版编号](PRD-1.3.1.md)，F15–F22 拆出后来新增或�
 **从选品开始制作。** 访客预览包含商品、拍摄建议、所需实拍和预计用量。登录或注册后用原来源、市场、日期、周期和商品 ID 重新核验。图文按勾选项报价，额度不足可仅试第一项重新报价。视频按阶段提示素材去向、平台和额度。已失败任务标明退回周期，视频渲染另列缓存片段与可续查任务数。个人平台费用未知时须另核对账单。套餐页仅在具备权限且支付已配置时引导订阅，选择套餐仍须主动结账。
 
 **研究与引用。** 从商品详情打开创作灵感时带上商品 ID 和原范围。同一视频在七天内分别关联甲两天、乙五天，两边各显示实际关联天数。同名商品不给出混合结果。选品判断快照保留关联总数及最多五条视频摘要。
+
+**从评价到创作。** 商品详情可按原范围打开需求分析或脚本，用户确认后才运行。粘贴评论优先于关联商品评价。已知日期的评价只取窗口内，未知日期明示。去重后按文本计数，不推算人数。询价、顾虑和购买自述分开标记。研究摘录和引用保留在会话中，新视频脚本与社区短文默认只下载编辑后的稿件。制作建议须说明待核验的实物、条件或规则，生成画面不能证明商品效果。见[审查与验收记录](消费者洞察与营销转化审查.md)。
 
 **研究助手。** 用同一问题切换来源或市场，答案与可打开的引用须一起变化。缺少基期应说明无法比较。研究数据外发按工作区、来源、端点和模型核对授权，评论与历史另受限制。未授权时用本地研究；云端限流或暂不可用时标明回退。不可把缺少配置的纯云端任务显示为成功。研究授权与用户提交媒体给模型处理是不同操作。
 

@@ -20,14 +20,15 @@ async function main(){
     await cards.first().waitFor();assert.equal(await cards.count(),12);
     const library=await (await page.request.get(base+'/api/assistant/skills')).json();
     const cloud=await (await page.request.get(base+'/api/config')).json();assert.equal(cloud.model,false);
-    let count=0,chat='';
+    let count=0,chat='',savedDraft='';
     for(const group of library.groups){
       await page.locator('[data-group="'+group.id+'"]').click();assert.equal(await cards.count(),3);
       for(const template of library.items.filter(s=>s.group===group.id)){
         await page.locator('[data-skill="'+template.id+'"]').click();
         assert.equal(await input.inputValue(),template.prompt.zh);
-        if(template.id==='interest')await page.locator('[name=comments]').fill('哪里买？\n很喜欢');
+        if(template.id==='interest')await page.locator('[name=comments]').fill('多少钱？\n多少钱？\n不想买，别发链接了。');
         if(template.id==='video_script'){
+          await page.locator('[name=comments]').fill('周五能送到吗？私下询问');
           await input.fill('拍摄自然光下的展示');await page.locator('[name=focus]').fill('p01');
           await page.locator('[data-locale-toggle]').click();
           assert.equal(await input.inputValue(),'拍摄自然光下的展示');
@@ -40,18 +41,27 @@ async function main(){
         assert.ok((await turn.innerText()).includes(template.title.zh));
         const href=await turn.locator('a').first().getAttribute('href');
         const ref=new URLSearchParams(href.split('?')[1]);assert.equal(ref.get('market'),'GB');assert.equal(ref.get('days'),'7');
-        if(template.id==='interest')assert.ok((await turn.innerText()).includes('粘贴的评论 · 2'));
+        if(template.id==='interest'){
+          assert.match(await turn.innerText(),/粘贴的评论 · 3[\s\S]*去重后共 2 条[\s\S]*拒绝，停止推销/);
+        }
         if(template.id==='video_script'){
           assert.equal(ref.get('id'),'p01');
           const edited='现场拍摄草稿 QA';
-          await turn.locator('summary').click();await turn.locator('[data-draft]').fill(edited);
+          await turn.locator('summary').click();
+          savedDraft=await turn.locator('[data-draft]').inputValue();
+          assert.match(savedDraft,/预计送达日期/);
+          assert.doesNotMatch(savedDraft,/私下询问|GMV|制作说明|粘贴第/);
+          await turn.locator('[data-draft]').fill(edited);
           const next=page.waitForEvent('download');await turn.locator('[data-download-draft]').click();
-          assert.ok(fs.readFileSync(await (await next).path(),'utf8').startsWith(edited));
+          assert.equal(fs.readFileSync(await (await next).path(),'utf8'),edited);
         }
         chat=await page.locator('[data-history]').inputValue();
       }
     }
     await page.goto(url+'&chat='+chat);await page.locator('[data-turns] article').nth(11).waitFor();
+    await page.reload();
+    const restored=page.locator('[data-turns] article').filter({hasText:'拍摄自然光下的展示'});
+    assert.equal(await restored.locator('[data-draft]').inputValue(),savedDraft);
     await page.locator('[data-locale-toggle]').click();
     await page.locator('[data-group=operations]').click();
     await page.getByRole('button',{name:/Full-cycle shop plan/}).click();
@@ -61,8 +71,52 @@ async function main(){
     await page.locator('[data-new]').click();await page.locator('[data-question]').first().click();
     await page.locator('[data-turns] a').first().waitFor();
     assert.equal(await page.locator('[data-turns] article').count(),1);
+    let posts=0;
+    page.on('request',r=>{if(r.url().endsWith('/api/assistant/ask'))posts++;});
+    await page.setViewportSize({width:390,height:844});
+    for(const [link,skill] of [['research','opportunity'],['script','video_script']]){
+      await page.goto(base+'/#detail?kind=products&id=p01&market=GB&source=demo&days=7&date=2026-11-15');
+      const action=page.locator('[data-product-'+link+']');
+      await action.scrollIntoViewIfNeeded();
+      if(process.env.QA_SHOTS)await page.screenshot({path:path.join(process.env.QA_SHOTS,'product.png')});
+      await action.click();
+      await page.locator('[data-skill="'+skill+'"][aria-pressed=true]').waitFor();
+      assert.equal(await page.locator('[name=focus]').inputValue(),'p01');
+      assert.equal(posts,0);
+      assert.ok(await page.locator('[name=comments]').isVisible());
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+    }
+    await page.locator('[name=comments]').fill('Can I use this offline?');
+    const sent=page.waitForRequest(r=>r.url().endsWith('/api/assistant/ask'));
+    await page.getByRole('button',{name:'Run template'}).click();
+    const body=(await sent).postDataJSON();
+    for(const [key,value] of Object.entries({market:'GB',source:'demo',date:'2026-11-15',days:7,focus:'p01',exact:true}))
+      assert.equal(String(body[key]),String(value));
+    await page.getByText(/Check whether offline use applies/).first().waitFor();
+    assert.equal(await page.locator('[data-draft]').count(),0);
+    assert.equal(await page.locator('[name=focus]').inputValue(),'p01');
+    await page.locator('[name=comments]').fill('Will it arrive by Friday?');
+    await page.getByRole('button',{name:'Run template'}).click();
+    await page.locator('[data-turns] summary').click();
+    assert.match(await page.locator('[data-draft]').inputValue(),/delivery estimate/);
+    if(process.env.QA_SHOTS)await page.screenshot({path:path.join(process.env.QA_SHOTS,'script.png')});
+    await page.locator('[data-locale-toggle]').click();
+    for(const [tool,brief,expected] of [
+      ['promotion','通勤衬衫，尺码怎么选？限时五折','量尺起止点'],
+      ['title','大容量通勤包，想强调全网第一','好拿吗'],
+      ['product_title','陶瓷杯，350 ml，限时五折','350 ml'],
+      ['outreach','陶瓷杯，搬家礼物主题，佣金未定','常用杯'],
+    ]){
+      await page.goto(base+'/#creative?tool='+tool);
+      await page.locator('.tf-back').waitFor();
+      await input.fill(brief);
+      const form=page.locator('[data-action=gen]');
+      await form.locator('button[type=submit]').click();
+      await form.locator('output').filter({hasText:expected}).waitFor();
+      assert.doesNotMatch(await form.locator('output').innerText(),/限时|全网|佣金未定/);
+    }
     assert.deepEqual(errors,[]);
-    console.log('PASS 4 groups / 12 empty-key templates, scoped links, comments, editable downloaded draft, two languages, chat deep link, empty results and free question');
+    console.log('PASS 4 groups / 12 empty-key templates, comments, downloaded draft, two languages, history, empty results, free question, mobile SKU handoff and script');
   }finally{await browser.close();}
 }
 main().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>{server.kill();fs.rmSync(dir,{recursive:true,force:true});});

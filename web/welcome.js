@@ -22,7 +22,7 @@ export function welcome(samples,metric,{esc,thumb,href,number,money}) {
   return `<div class="welcome">
     <div class="welcome-title"><div><b>${t("抖音电商与 TikTok Shop 选品","Douyin & TikTok Shop research")}</b>
     <h1>${t("这周，哪款商品值得跟进？","Which product deserves a closer look?")}</h1>
-    <p>${t("比较两周量价，写下同事能复核的选品理由，再为选中的商品做素材。","Compare two weeks of sales, save a decision your team can review and plan creative assets.")}</p></div>
+    <p>${t("先看多卖了几件、均价变没变，再从评价里挑一个值得拍给顾客看的细节。","Compare units and average price across two weeks. Use reviews to choose one detail to show shoppers.")}</p></div>
     <small>${t("美国站 · 合成演示数据","US · Synthetic example")}<br> ${esc(s.start_date)} — ${esc(s.date)}</small></div>
     <div class="welcome-tabs">${tabs.map(([k,name,unit])=>`<a href="#welcome?sort=${k}" aria-current="${k===sort?'page':'false'}">${name}<small>${unit}</small></a>`).join("")}
     <small>${samples.total} ${t("款商品 · 免登录体验","products · no login")}</small></div>
@@ -36,7 +36,7 @@ export function welcome(samples,metric,{esc,thumb,href,number,money}) {
       </div>
       <section class="sample-evidence"><h2>${esc(changeSummary(s))}</h2>
         ${evidenceTable(s,esc)}
-        <p>${t("单品记录齐全。演示数据没有商户独立对账单，不能核验全市场成交。","Complete item coverage. No independent statement is available to reconcile the market.")}</p>
+        <p>${t("两周单品记录齐全。先看量价变化，再查关联视频。演示没有独立对账单，无法核验全市场成交。","Complete item coverage. No independent statement is available to reconcile the market.")}</p>
         <div><a class="btn primary" href="${esc(detail)}" data-sample-open>${t("用这款商品做判断","Evaluate this product")} →</a>
         <a href="${esc(href("products",{...scope,sort,entry:"welcome"}))}">${t("查看全部商品","View all products")}</a></div>
       </section>

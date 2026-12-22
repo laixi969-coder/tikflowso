@@ -1,10 +1,10 @@
 """Bounded, bilingual research recipes over the selected workspace's snapshots."""
-import json
+from dataclasses import dataclass
 import re
 from urllib.parse import urlencode
 
 import analytics
-from insights import sentiment
+import purchase
 
 
 GROUPS = {
@@ -27,7 +27,7 @@ SKILLS = {
     "creator_fit": ("creator", "creators", "sales", "新品合作达人筛选", "Creator selection for a launch",
                    "按每千次观看对应的销量筛选合作候选，列出询价和试投条件。", "Shortlist creators by units per thousand views and prepare a quote request and pilot."),
     "interest": ("creator", "creators", "sales", "评论反馈与购买兴趣", "Comment feedback and purchase interest",
-                "分析我提供的评论，区分购买意向、疑问和情绪；没有评论时查看关联商品评价。", "Separate purchase signals, questions and sentiment in my pasted comments, or examine linked product reviews."),
+                "区分提问、顾虑和自述选择，指出还要核对什么。未粘贴时查看关联商品评价。", "Distinguish questions, concerns and reported choices. Use linked product reviews when no comments are pasted."),
     "video_script": ("content", "products", "sales", "15 秒带货视频脚本", "15-second product video script",
                     "为候选商品写 15 秒脚本，包含开场三秒、分镜、口播和配乐提示。", "Draft a 15-second product video with a three-second hook, timed shots, voiceover and music cues."),
     "image_prompts": ("content", "products", "sales", "商品系列图提示词", "Product image series prompts",
@@ -43,9 +43,22 @@ SKILLS = {
 }
 
 
+COMMENT_SKILLS = {"interest", "opportunity", "community", "video_script"}
+DECISION_SKILLS = {"interest", "opportunity", "creator_fit", "trending", "shop_plan"}
+
+
+@dataclass(frozen=True)
+class Analysis:
+    text: str
+    references: list
+    draft: str = ""
+    uses_comments: bool = False
+    needs_input: bool = False
+
+
 def catalog():
     return {"groups":[{"id":k,"zh":v[0],"en":v[1]} for k,v in GROUPS.items()],
-            "items":[{"id":k,"group":g,"kind":kind,"title":{"zh":zh,"en":en},
+            "items":[{"id":k,"group":g,"kind":kind,"comments":k in COMMENT_SKILLS,"title":{"zh":zh,"en":en},
                       "prompt":{"zh":qzh,"en":qen}} for k,(g,kind,_,zh,en,qzh,qen) in SKILLS.items()]}
 
 
@@ -62,14 +75,29 @@ def number(value):
     return format(value, ",.2f").rstrip("0").rstrip(".")
 
 
-def analyze(db, data, scope, english):
+def feedback(db, scope, products, comments, t):
+    """Read only the same snapshot as product detail. Keep review and snapshot dates distinct."""
+    if comments:
+        rows = [(t(f"粘贴第 {i} 行", f"Pasted line {i}"), line)
+                for i, line in enumerate(comments.splitlines(), 1) if line.strip()]
+    else:
+        rows = []
+        for product in products:
+            profile = analytics.profile_for(db, scope, product)
+            rows.extend(purchase.review_rows(profile.get("reviews", []), product["id"], product["updated_at"], scope, t))
+    return purchase.observations(rows), len(rows)
+
+
+def analyze(db, data, scope, english, *, require_product=False):
     t = lambda zh,en: en if english else zh
     key = data["skill"]
     if not isinstance(key,str) or key not in SKILLS:
         raise ValueError("未知研究模板 / Unknown research template")
     _, kind, sort, zh, en, default_zh, default_en = SKILLS[key]
-    focus = option(data, "focus", 150)
+    focus = option(data, "focus", 160)
     comments = option(data, "comments", 6000)
+    if comments:
+        comments = data["comments"]  # Keep line numbers after leading blank lines.
     resolved = analytics.scope_for(db,scope)
     shared = {key:resolved[key] for key in ("source","market","date","days")}
     rows = analytics.rows_for(db,resolved)
@@ -77,7 +105,7 @@ def analyze(db, data, scope, english):
     matches = candidates
     if focus:
         by_id = [r for r in candidates if r["id"] == focus]
-        matches = by_id or [r for r in candidates if any(focus.casefold() in str(r.get(k) or "").casefold()
+        matches = by_id if data.get("exact") is True else by_id or [r for r in candidates if any(focus.casefold() in str(r.get(k) or "").casefold()
                                                          for k in ("id","name","subtitle","category"))]
     elif data["text"] not in (default_zh,default_en):
         # An edited brief may name several records. Match complete IDs/names;
@@ -91,8 +119,12 @@ def analyze(db, data, scope, english):
                 return bool(re.search(r"(?<![a-z0-9_])"+re.escape(label)+r"(?![a-z0-9_])",brief))
             return True
         mentioned = [r for r in candidates if named(r["name"]) or named(r["id"])]
-        if mentioned:
+        if mentioned or require_product:
             matches = mentioned
+    if require_product and len(matches) != 1:
+        return Analysis(t("想了解哪款商品？请在问题中写出完整商品名或 ID。也可以在「评论反馈与购买兴趣」粘贴已授权的原话。销量无法解释个人选择。",
+                          "Which product? Include its full name or ID, or paste authorized comments in Comment feedback and purchase interest. Sales alone cannot explain a choice."),
+                        [], needs_input=True)
     if key == "creator_fit":
         complete_views = {row[0] for row in db.execute("""SELECT id FROM analytics_daily WHERE
             source=:source AND market=:market AND kind='creators' AND date BETWEEN :start_date AND :date
@@ -108,8 +140,12 @@ def analyze(db, data, scope, english):
         head += t(" · 合成演示数据"," · synthetic demo data")
     if not shortlist:
         if key == "interest" and comments:
-            return head+"\n\n"+comment_report(comments.splitlines(), True, t), []
-        return head+"\n\n"+t("符合筛选且指标可比较的记录为零。请修改对象筛选、来源或时间。","No qualifying records with comparable measurements. Change the focus, source or dates."), []
+            items, count = feedback(db, resolved, [], comments, t)
+            chosen, check = purchase.select_check(items, t)
+            report = purchase.report(items, count, True, t)
+            return Analysis("\n".join([head, "", report, purchase.verification(chosen, check, t, items)]), [],
+                            uses_comments=True, needs_input=all(x.choice == "refusal" for x in items))
+        return Analysis(head+"\n\n"+t("符合筛选且指标可比较的记录为零。请修改对象筛选、来源或时间。","No qualifying records with comparable measurements. Change the focus, source or dates."), [], needs_input=True)
     refs = {}
     def cite(row):
         label = row["name"]
@@ -145,16 +181,62 @@ def analyze(db, data, scope, english):
         selected = linked(target)
         return "、".join(cite(r) for r in selected) or t("未记录","unrecorded")
     lines.append("")
+    draft = ""
+    items = []
+    if key in COMMENT_SKILLS:
+        products = linked("products") if key == "interest" else [lead]
+        items, count = feedback(db, resolved, products, comments, t)
+        chosen, check = purchase.select_check(items, t, name if kind == "products" else "")
+        requested = purchase.topic(data["text"]) if data["text"] not in (default_zh, default_en) else "detail"
+        if key == "interest":
+            if not comments:
+                for product in products:
+                    cite(product)
+            lines.append(purchase.report(items, count, bool(comments), t))
+        if items and all(x.choice == "refusal" for x in items):
+            lines.append(purchase.verification(chosen, check, t, items))
+            return Analysis("\n".join(lines), list(refs.values()), uses_comments=True, needs_input=True)
+        if key == "interest":
+            lines.append(purchase.verification(chosen, check, t, items))
+        else:
+            if chosen:
+                lines.append(t(f"样本线索 · {chosen.source} · {chosen.label(t)} · {check.topic}。不能据此承诺效果。",
+                               f"Sample signal · {chosen.source} · {chosen.label(t)} · {check.topic}. This does not establish performance."))
+                if key == "opportunity":
+                    lines.append(t("摘录 · ", "Excerpt · ") + chosen.text[:180])
+            if key in ("video_script", "community"):
+                if requested != "detail":
+                    if chosen and requested != chosen.topic:
+                        lines.append(t("以下按你的选题制作，样本未直接支持该卖点。", "The brief sets the topic. This sample does not establish that claim."))
+                    check = purchase.check_for(requested, name, t)
+                if purchase.mismatched(check, name, lead["category"]):
+                    lines.append(t(f"请先核对{check.topic}是否与{name}相关。确认商品或替换评论后再起草。",
+                                   f"Check whether {check.topic} applies to {name}. Confirm the product or change the comments before drafting."))
+                    return Analysis("\n".join(lines), list(refs.values()), uses_comments=bool(items), needs_input=True)
+                lines.append(t(f"制作说明 · {name} · 发布前核对{check.proof}，确认适用于同款、同地区和当期条件。",
+                               f"Production note · {name} · Check {check.proof} for this variant, market and date before publishing."))
+                draft = purchase.draft(check, t, name=name, community=key == "community")
     if key == "opportunity":
         priced=[r["price"] for r in shortlist if r["price"] is not None]
-        if priced:
+        if len(priced) > 1:
             span=f"{number(min(priced))}–{number(max(priced))} {currency}"
             lines.append(t(f"候选商品的期末标价范围 · {span}（{len(priced)} 款有标价）。",
                            f"Closing price range for the shortlist · {span} ({len(priced)} priced items)."))
-        lines.append(t(f"新品假设 · 选取 {name} 作为访谈参照，请买家演示最麻烦的一步。按问题归类，再用两版样品验证最常见问题。销量是选样依据，未满足需求尚待访谈确认。",
-                       f"Product hypothesis · Use {name} as the interview reference. Ask buyers to demonstrate their hardest step, group recurring problems, then test two prototypes against the most frequent problem. Sales guide sampling; unmet demand still needs buyer interviews."))
+        lines.append(t(f"以 {name} 为访谈参照。销量只用于选样。", f"Use {name} for interviews. Sales guide sampling only."))
+        if requested != "detail" and not chosen and not any(x.choice == "refusal" for x in items):
+            check = purchase.check_for(requested, name, t)
+            lines.append(t(f"来自你的提问，顾客是否在意还未知。待验证的好处 · {check.topic}。反过来问 · {check.question}"
+                           f"请比较{check.proof}，也问问{check.alternative}是否更重要。原方案同样合适，就不主张独有优势。",
+                           f"From your brief, not a reported concern. Possible benefit · {check.topic}. Check the trade-off · {check.question} "
+                           f"Compare {check.proof}. Ask whether {check.alternative} matters more. If the old solution works as well, avoid exclusivity claims."))
+        else:
+            lines.append(purchase.verification(chosen, check, t, items))
+        lines.append(t("行动验证 · 同款同价，仅改变核对信息的展示方式，对照下单率与退货率。效果变化不能单独证明动机。",
+                       "Action test · Hold the item and price constant. Vary only how the check is shown. Compare order and return rates. A change alone cannot establish motivation."))
     elif key == "trending":
         creators, videos = relation("creators"),relation("videos")
+        lines.append(t("关联记录只能帮你选样。保持同款、价格和投放期一致，检查订单来源及退货，不能把同期销量算给达人。",
+                       "Use links for sampling. Match the variant, price and window. Check attributed orders and returns before crediting the creator."))
         lines.append(t(f"{name} 的关联达人 · {creators}\n关联内容 · {videos}\n试投 · 联系关联达人，给新脚本分配独立链接，再与同商品原内容比较销量。",
                        f"Creators linked to {name} · {creators}\nLinked videos · {videos}\nPilot · Contact a linked creator and assign a unique link to a new script. Compare units sold against existing content for the same product."))
     elif key == "growth":
@@ -168,35 +250,27 @@ def analyze(db, data, scope, english):
         lines.append(t("复核 · 选一条关联视频复盘前三秒与商品出镜安排，再测试另一种开场；粉丝增长的具体来源待验证。",
                        "Review the first three seconds and product placement in one linked video, then test a different opening. Attribution of follower growth needs a separate test."))
     elif key == "creator_fit":
+        videos = relation("videos")
+        lines.append(t(f"先核对 {name} 的关联内容 · {videos}。请达人展示一次真实使用取舍，保留不适用的情形。试投用专属链接核对订单与退货。",
+                       f"Check content linked to {name} · {videos}. Ask for a real use case including limitations. Track pilot orders and returns with a unique link."))
         lines.append(t(f"询价单 · 向 {name} 索取固定费、佣金率、样品及使用权报价。每千观看销量用于选取测试对象，实际获客成本须用谈妥费用与追踪订单计算。",
                        f"Quote request · Ask {name} for the fixed fee, commission, sample and usage rights. Units per thousand views guide the shortlist. Calculate actual acquisition cost from negotiated spend and tracked orders."))
-    elif key == "interest":
-        if comments:
-            lines.append(comment_report(comments.splitlines(),True,t))
-        else:
-            reviews=[]
-            for product in linked("products"):
-                raw=db.execute("SELECT profile_json FROM analytics_daily WHERE source=? AND market=? AND kind='products' AND id=? AND date=?",
-                               (resolved["source"],resolved["market"],product["id"],product["updated_at"])).fetchone()
-                if raw and raw[0]:
-                    product_reviews=json.loads(raw[0]).get("reviews",[])
-                    if product_reviews:
-                        cite(product)
-                        reviews.extend(r["text"] for r in product_reviews)
-            lines.append(comment_report(reviews,False,t))
-    elif key == "video_script":
-        lines.append(t(f"15 秒拍摄稿 · {name}\n0–3 秒｜商品特写。口播「想看 {name} 的细节吗？」第一拍切入轻快的授权音乐。\n3–9 秒｜手部展示实物，转动给镜头看，口播「先看这里，再看另一面。」音乐压低。\n9–12 秒｜停在实物标示上，按标签念出一条已核对的规格。\n12–15 秒｜定格商品全貌，口播「想看我测试哪一步？留言告诉我。」",
-                       f"15-second shooting draft · {name}\n0–3 s | Product close-up. Say “Want a closer look at {name}?” Cut on the first beat of licensed upbeat music.\n3–9 s | Turn the real item in hand. Say “First this detail, then the other side.” Lower the music.\n9–12 s | Hold on its label and read one verified specification.\n12–15 s | Frame the whole item. Say “What should I test next? Tell me in the comments.”"))
     elif key == "image_prompts":
         lines.append(t(f"系列图拍摄提示词 · 以 {name} 的授权实物图为参考，四图保持同款、颜色和标识。\n1. 白底主图，正面三分之四机位，柔和阴影。\n2. 微距细节，侧光突出参考图确有的纹理。\n3. 使用场景，手部操作并留出文字区。\n4. 尺寸图，正侧双视图，用实测值后期标注。",
                        f"Image series · Use a licensed reference of {name}; preserve the exact item, color and marks in all four frames.\n1. White-background packshot, three-quarter front angle, soft shadow.\n2. Macro detail, raking light, texture visible in the reference.\n3. In-use context, hands operating the real item, room for copy.\n4. Size reference, front and side views, add measured dimensions in post."))
-    elif key == "community":
-        lines.append(t(f"社区短文草稿\n「你挑选 {name} 时最想先看什么？我们准备拍一段实物展示，近看细节，再回答大家关心的问题。你更想看哪一步？留言投票，或点商品页核对规格。」",
-                       f"Community post draft\n“What would you check first on {name}? We’re filming a close-up of the real item and taking questions. Vote for the detail you want to see, or open the product page to check its specifications.”"))
     elif key == "shop_plan":
         products=relation("products")
-        lines.append(t(f"店铺试行计划 · {name}\n选品：核实关联货盘（{products}）的库存与毛利，选一款试销。\n发布：先排两条不同开场的展示视频，保持价格一致。\n引流：分别分配追踪链接。\n复盘：按内容核对观看、成交、退款与履约；缺少字段时向店铺索取再扩量。",
-                       f"Pilot for {name}\nAssortment: verify stock and margin for the linked assortment ({products}) and choose one pilot SKU.\nPublishing: schedule two demos with different hooks at the same price.\nTraffic: assign a separate tracking link to each.\nReview: reconcile views, orders, refunds and fulfillment by content. Obtain missing values before scaling."))
+        orders, refunds = number(lead["orders"]), number(lead["refund_units"])
+        lines.append(t(f"{name} 已观测日 · 订单 {orders} 笔，退款 {refunds} 件。件和笔不能相除当作退款率。",
+                       f"{name} · observed days · orders {orders}, refunded units {refunds}. These use different units. No refund rate is implied."))
+        if lead["covered_days"] < resolved["days"] or lead["orders"] is None or lead["refund_units"] is None:
+            lines.append(t("先补齐日期、订单和退款记录。缺项不按零计算，暂不据此扩大投放。",
+                           "Check missing days, orders and refunds before scaling. Missing values are unknown."))
+        if lead["refund_units"]:
+            lines.append(t("先按款式和批次核对退款原因与当时的展示。若到手规格与宣传不同，先改交付或说明。",
+                           "Compare refund reasons by variant and batch with the original offer. Fix any mismatch in fulfillment or terms first."))
+        lines.append(t(f"试投 · 核对关联商品（{products}）的库存与毛利。同款同价、相同受众和周期，只换开场，用独立链接核对支付订单、退款和扣除投放费后的贡献。",
+                       f"Pilot · Check stock and margins for {products}. Hold variant, price, audience and period fixed. Change only the opening and track paid orders, refunds and contribution after ad spend by link."))
     elif key == "channel_plan":
         lines.append(t(f"渠道试验 · 以 {name} 为 TikTok 素材参照。剪一版 Instagram Reel，再把常见问题整理成 Facebook 社群帖。三个入口使用独立来源标记、同一落地页和商品；一周后按访问、复访和成交对账。其他平台的实际流量需另行接入。",
                        f"Channel pilot · Use {name} as the TikTok creative reference. Adapt a cut for Instagram Reels and a Q&A post for Facebook. Use distinct source tags and the same landing page and SKU. Reconcile visits, returning visitors and orders after one week. Traffic for the other platforms requires separate measurement."))
@@ -205,22 +279,4 @@ def analyze(db, data, scope, english):
         lines.extend(f"{cite(r)} · {role}" for r,role in zip(shortlist,roles))
         lines.append(t("谈判与复盘 · 分别协商样品、稿酬、佣金及素材使用期。每人交付一个开场和一条专属链接，按实际订单与费用对账，再决定续约。",
                        "Negotiation and review · Agree samples, fees, commission and usage term separately. Ask each creator for a hook and assign a unique link. Reconcile actual orders and fees before renewal."))
-    return "\n".join(lines), list(refs.values())
-
-
-BUY_SIGNAL = re.compile(r"哪里买|怎么买|想买|下单|链接|where (?:can i |to )?buy|buying|want to buy|order link|link please",re.I)
-
-
-def comment_report(samples,pasted,t):
-    texts=[str(s).strip() for s in samples if str(s).strip()]
-    if not texts:
-        return t("没有可用评论样本。可在模板中粘贴一行一条的已授权评论。","No comment samples are available. Paste authorized comments on separate lines in the template.")
-    counts=sentiment([{"text":s} for s in texts])["counts"]
-    buying=sum(bool(BUY_SIGNAL.search(s)) for s in texts)
-    questions=sum(any(c in s for c in ("?","？")) for s in texts)
-    title=t("粘贴的评论","Pasted comments") if pasted else t("关联商品评价（独立于达人评论）","Linked product reviews (separate from creator comments)")
-    return (f"{title} · {len(texts)}\n"+
-            t(f"含购买表达 {buying}，含问号 {questions}。词典情绪：正向 {counts.get('positive',0)}，负向 {counts.get('negative',0)}，混合 {counts.get('mixed',0)}，未识别 {counts.get('unknown',0)}。",
-              f"Purchase-language matches {buying}, questions marked with ? {questions}. Lexicon sentiment: positive {counts.get('positive',0)}, negative {counts.get('negative',0)}, mixed {counts.get('mixed',0)}, unclassified {counts.get('unknown',0)}.")+
-            "\n"+t("样本摘录","Sample excerpts")+"\n"+"\n".join("• "+s[:180] for s in texts[:3])+"\n"+
-            t("购买表达需以实际下单复核。","Check expressed interest against actual orders."))
+    return Analysis("\n".join(lines), list(refs.values()), draft, bool(items))

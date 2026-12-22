@@ -279,8 +279,10 @@ def write_batch(db, records, source, label, *, owner=None, shared=False):
     identities = set()
     db.execute("SAVEPOINT analytics_batch")
     try:
-        source_policy.register(db,source,owner,shared)
+        # Start with a write so SQLite waits for competing writers before reading
+        # the policy. An authorization failure rolls back this source row as well.
         db.execute("INSERT OR IGNORE INTO analytics_sources VALUES (?,?)", (source, label))
+        source_policy.register(db,source,owner,shared)
         for n, row in enumerate(records, 1):
             try:
                 values = normalized(row, source)
@@ -936,6 +938,12 @@ def product_video_links(db, scope, kind, ident):
     return [dict(row) for row in links]
 
 
+def profile_for(db, scope, item):
+    raw = db.execute("""SELECT profile_json FROM analytics_daily WHERE source=:source AND market=:market
+                           AND kind=:kind AND id=:id AND date=:updated_at""",{**scope,**item}).fetchone()
+    return json.loads(raw[0]) if raw and raw[0] else {}
+
+
 def related_to(target, rows, db, scope):
     field = {"products":"product_id","shops":"shop_id","creators":"creator_id"}
     counterpart = {"products":"videos","videos":"products"}.get(target["kind"])
@@ -1137,9 +1145,7 @@ def handle(db, path, params):
         item = next((r for r in ranking if r["id"]==params.get("id")),None)
         if not item:
             raise LookupError("当前市场和时间范围内没有此对象")
-        raw = db.execute("""SELECT profile_json FROM analytics_daily WHERE source=:source AND market=:market
-                           AND kind=:kind AND id=:id AND date=:updated_at""",{**scope,**item}).fetchone()
-        item["profile"] = json.loads(raw[0]) if raw and raw[0] else {}
+        item["profile"] = profile_for(db, scope, item)
         if "reviews" in item["profile"]:
             from insights import sentiment
             item["review_sentiment"]=sentiment(item["profile"]["reviews"])

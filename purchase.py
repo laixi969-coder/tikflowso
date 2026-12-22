@@ -1,0 +1,429 @@
+"""Interpret authorized comments as text evidence, never as transaction records."""
+from dataclasses import dataclass, replace
+import re
+
+from insights import sentiment
+import privacy
+
+
+@dataclass(frozen=True)
+class Check:
+    topic: str
+    question: str
+    action: str
+    compare: str
+    next_step: str
+    alternative: str
+    proof: str
+
+
+# One question per draft. These are checks a customer can make, not merchant promises.
+CHECKS = {
+    "identity": (
+        Check("在重要场合表达自己的风格", "第一次见面，想给人什么印象？", "把它和你常用的那一件轮流搭上。",
+              "让朋友各说一个印象。", "选更像自己的。", "场合要求或熟悉感", "同一场合下新旧搭配的全身对照"),
+        Check("expressing personal style", "What impression feels right?", "Try this and your usual piece in the same setting.",
+              "Ask a friend for one word each.", "Which feels like you?", "dress codes or familiarity", "two looks in the same setting")),
+    "taste": (
+        Check("找到合口味的甜度", "吃到最后，还合口味吗？", "如果能试吃，先尝原味，再搭常喝的饮品。",
+              "比一比第一口和最后一口。", "按自己的口味选。", "份量或搭配的饮品", "同款试吃条件与配料说明，配料表不能代替口感"),
+        Check("a preferred sweetness", "How does the last bite taste?", "If sampling is available, try it alone and with a usual drink.",
+              "Compare first and last bites.", "Choose to taste.", "portion or beverage", "sample availability and ingredients, which alone cannot establish taste")),
+    "gift": (
+        Check("礼物能融入日常", "拆完礼物，明天还会用吗？", "想想收礼的人明早会在哪儿用它。",
+              "放到那儿，试试顺不顺手。", "按对方的习惯挑。", "送礼预算或交付时间", "收礼人的日常场景和实物大小"),
+        Check("a gift that fits daily life", "What happens after unwrapping?", "Picture where they would use it tomorrow.",
+              "Try it there and check the fit.", "Choose for their routine.", "gift budget or timing", "actual scale in a daily setting")),
+    "style": (
+        Check("搭配效果", "喜欢这个颜色，怎么搭？", "找一件平时常穿的，放在旁边。",
+              "同一束光下，退一步看整体。", "选你还想再搭一次的颜色。", "光线、拍摄滤镜或可选款色", "同一光线下的实物配色对照"),
+        Check("styling", "Does this color go with yours?", "Put it next to a favorite outfit.",
+              "Step back and compare in the same light.", "Pick the pairing you would wear again.", "lighting or color availability", "the real colors under matching light")),
+    "repeat": (
+        Check("再买到上次喜欢的那款", "上次喜欢的是哪一款？", "翻出上次的包装，对一下品名和规格。",
+              "再看这次的版本和批次。", "有变化，先问清差别再补货。", "补货方便或当期促销", "新旧包装的规格与批次"),
+        Check("finding the same variant again", "Which one did you like last time?", "Check the name and size on the old pack.",
+              "Compare versions and batches.", "Ask what changed.", "availability or a promotion", "old and new packaging and batch details")),
+    "hands": (
+        Check("腾不出手时也能取用", "手里有东西，还好拿吗？", "照平时的放法，用一只手试一次。",
+              "换回老办法，哪步要换手？", "看看哪种更顺手。", "摆放位置或熟练程度", "同一人用新旧两种方法单手操作的连续画面"),
+        Check("one-handed use", "Only one hand free?", "Try it with your usual setup and one hand.",
+              "Which way needs two hands?", "Pick the easier sequence.", "placement or practice", "one-handed trials with the old and new setup")),
+    "capacity": (
+        Check("装下随身物品又方便取出", "都装下了，好拿吗？", "把常带的东西装好，先别调换顺序。",
+              "从底部取一件，看要先拿出几件。", "再用旧包试一次。", "收纳习惯或携带重量", "同一组物品在新旧包里的装取过程"),
+        Check("packing and access", "It fits, but can you reach it?", "Pack your usual things in the usual order.",
+              "Count what comes out to reach the bottom.", "Try it with your old bag too.", "packing habits or weight", "the same items in both bags")),
+    "offline": (
+        Check("断网时的操作方式", "怎么看是不是真断网？", "先核对型号、版本和断开的网络。",
+              "断网标志和操作，要同框。", "再看能不能用。", "设备版本或本地连接方式", "同版本设备断开外网后的连续操作与结果"),
+        Check("offline use", "How do you verify offline use?", "Check the model, version and network that was disconnected.",
+              "Watch the network icon during the test.", "Check what still works.", "device version or local connection", "an uninterrupted test without internet access")),
+    "size": (
+        Check("尺寸", "大小合适吗？", "拿件大小合适的，量一下最在意的那一处。",
+              "同一位置、同一单位，比一比。", "没标位置，先问清。", "款式偏好", "同款尺寸图和量尺起止点"),
+        Check("size", "Will it fit?", "Measure the part that matters on one that fits.",
+              "Match points and units.", "Ask for missing measurements.", "style preference", "the size chart and measurement points")),
+    "delivery": (
+        Check("到货时间", "赶得上要用的那天吗？", "按款式和地区查预计送达日期。",
+              "要看送达，别只看发货日。", "时间没写清，先确认再订。", "取货是否方便", "对应地区的预计送达日期"),
+        Check("arrival date", "Will it arrive in time?", "Select the variant and delivery area.",
+              "Check arrival against your deadline.", "No estimate? Ask before ordering.", "pickup convenience", "the delivery estimate for that area")),
+    "price": (
+        Check("到手总价", "同一款，最后要付多少？", "选同一规格和数量，再看结算页。",
+              "算上运费和必付费用，看总额。", "按这个总额和预算比一比。", "规格或运费不同", "同规格、同数量的结算明细"),
+        Check("total cost", "What will you actually pay?", "Match the variant and quantity at checkout.",
+              "Check the total including shipping and required fees.", "Check your budget.", "different variants or shipping fees", "an itemized checkout for that variant and quantity")),
+    "return": (
+        Check("退换条件", "不合适，退换要花多少？", "找到这款的退换说明，先看哪些情况能退。",
+              "再对照申请期限和运费由谁承担。", "缺一项，先问清再决定。", "申请步骤太多", "适用款的退换条款和期限"),
+        Check("returns", "What would a return cost?", "Look up which returns are eligible for this item.",
+              "Check deadlines and shipping fees.", "Ask about missing terms before ordering.", "too many steps", "the applicable return terms and deadline")),
+    "use": (
+        Check("实际使用", "这一步，怎么看效果？", "找同款在相同条件下的完整演示。",
+              "看中途有没有换条件。", "条件不同，先问清再判断。", "使用环境不同", "同型号连续操作前后的画面"),
+        Check("use conditions", "How can you check the result?", "Find a full demo of this model in matching conditions.",
+              "Watch for changes in setup.", "If conditions differ, ask first.", "different usage conditions", "an uninterrupted demo of the same model")),
+    "detail": (
+        Check("款式细节", "两款看着像，怎么选？", "挑一处你在意的细节，把两张实物图放在一起。",
+              "对准同一位置放大看，核对款号。", "看不清，先要近照。", "预算限制", "相同角度的实物近照和款号"),
+        Check("design details", "Which one should you choose?", "Compare a detail in two product photos.",
+              "Zoom in. Check the variant.", "Ask for a close-up.", "budget constraints", "matching close-ups and variant codes")),
+}
+TOPICS = {
+    "identity": r"像我自己|显得专业|不想太高调|个人风格|有辨识度|personal style|look professional",
+    "taste": r"怕腻|太甜|甜度|甜不甜|too sweet|sweetness",
+    "gift": r"礼物|送礼|送给|纪念|乔迁|\bgift\b|housewarming",
+    "style": r"搭配|配色|穿搭|喜欢.{0,8}(?:颜色|款式)|outfit|pair with|love this colou?r",
+    "repeat": r"复购|回购|又买|再买|补货|buy again|bought .*again|restock",
+    "hands": r"单手|一只手|腾不出手|one.hand|one hand free",
+    "capacity": r"大容量.{0,8}包|包.{0,8}容量|装得下|装不下|large.capacity bag",
+    "offline": r"断网|离线|没网|offline|without (?:wi-?fi|internet)",
+    "size": r"尺[码寸]|测量|量了|量过|量哪|大小|多大|合身|合不合适|袖长|腰围|\b(?:fit|fits|size|sizing|measurements?)\b",
+    "delivery": r"送达|送到|到货|发货|收到|收不到|快递|物流|自提|送不[到达]|\b(?:delivery|deliver|arriv\w*|dispatch|pickup)\b",
+    "return": r"退换|退货|退款|能退|\b(?:returns?|refunds?)\b",
+    "price": r"多少钱|价格|价钱|报价|费用|运费|太贵|预算|\b(?:how much|price|cost|expensive|budget|shipping fee)\b",
+    "use": r"效果|实测|性能|使用|怎么用|功能|防水|承重|耐用|漏水|续航|\b(?:durability|performance|work[s]?|leaks?|battery)\b",
+}
+
+
+def topic(text):
+    matches = [(m.start(), key) for key, pattern in TOPICS.items() if (m := re.search(pattern, text, re.I))]
+    return min(matches)[1] if matches else "detail"
+
+
+DESIRE = re.compile(r"喜欢|想要|想和|想送|想搭|希望|为了|想单手|想给|很爱|想再|想显得|想穿|想看起来|\b(?:i love|i want|i wish|i like|looking for)\b", re.I)
+REPEAT = re.compile(r"又买了|回购了|复购了|再次下单|bought .*again|ordered .*again", re.I)
+QUESTION = re.compile(r"[?？]|多少|怎么|能否|是否|吗|\b(?:how much|where can|can i)\b", re.I)
+WORRY = re.compile(r"担心|害怕|(?<!哪)怕|顾虑|太贵|超预算|\b(?:worried|afraid|concerned|too expensive)\b", re.I)
+STOP = re.compile(r"别发|别联系|不要再联系|不想合作|拒绝合作|别再联系|不要联系|请勿打扰|stop (?:messaging|sending)|do not contact|no more messages", re.I)
+REFUSAL = re.compile(r"不想买|不要买|不买了|拒绝购买|不想再买|暂时不买|\b(?:not interested|stop (?:messaging|sending)|(?:don['’]t|do not) want to buy)\b", re.I)
+SWITCH = re.compile(r"改成了|改买了|换成了|选了别|选了(?:门店)?自提|放弃了|取消了|\b(?:switched to|chose .*instead|cancelled|canceled)\b", re.I)
+BOUGHT = re.compile(r"(?<![没未不])(?:下单了|买了|付款了)|已(?:经)?(?:下单|买|付款)|\b(?:i bought|i ordered|i paid|placed an order)\b", re.I)
+NOT_BOUGHT = re.compile(r"没(?:有)?(?:买|下单|付款)|未(?:买|下单|付款)|\b(?:did not|didn['’]t) (?:buy|order|pay)\b", re.I)
+INTENT = re.compile(r"哪里买|怎么买|想买|求链接|求购买|准备下单|where (?:can i |to )?buy|(?<!not )(?<!n't )want to buy|order link|link please", re.I)
+CONDITION = re.compile(r"如果|要是|假如|除非|才会|否则|\b(?:if|unless|would)\b", re.I)
+CONTACT = re.compile(r"(?<![\d-])(?!\d{4}-\d{2}-\d{2})\+?\d[\d ()-]{7,}\d(?!\d)|@[\w.-]+")
+
+
+@dataclass(frozen=True)
+class Observation:
+    source: str
+    text: str
+    topic: str
+    question: bool
+    worry: bool
+    choice: str
+    intent: bool
+    desire: bool
+
+    def label(self, t):
+        choices = {
+            "switch": t("自述改变选择", "reported change of choice"),
+            "not_bought": t("自述未购", "reported no purchase"),
+            "repeat": t("自述复购", "reported repeat purchase"),
+            "bought": t("自述已购", "reported purchase"),
+            "refusal": t("拒绝，停止推销", "declined, stop outreach"),
+            "conditional": t("条件表达", "conditional statement"),
+            "": t("后续选择未知", "subsequent choice unknown"),
+        }
+        signals = []
+        if self.question:
+            signals.append(t("询价", "price inquiry") if self.topic == "price" else t("提问", "question"))
+        if self.worry:
+            signals.append(t("表达顾虑", "concern expressed"))
+        if self.desire:
+            signals.append(t("偏好或期望", "preference or goal"))
+        if self.intent:
+            signals.append(t("购买意向线索", "interest signal"))
+        return " · ".join([*signals, choices[self.choice]])
+
+
+def observe(source, text):
+    question = bool(QUESTION.search(text))
+    choice = ""
+    if CONDITION.search(text) and not STOP.search(text):
+        choice = "conditional"
+    elif STOP.search(text) or REFUSAL.search(text):
+        choice = "refusal"
+    elif not question:
+        if SWITCH.search(text):
+            choice = "switch"
+        elif NOT_BOUGHT.search(text):
+            choice = "not_bought"
+        elif REPEAT.search(text):
+            choice = "repeat"
+        elif BOUGHT.search(text):
+            choice = "bought"
+    intent = not choice and bool(INTENT.search(re.sub(r"没想买|不想买|没打算买", "", text)))
+    unnegated = re.sub(r"(?:不再|没有|不|没|无)(?:担心|怕|顾虑)|(?:not|never) (?:worried|afraid|concerned|too expensive)", "", text, flags=re.I)
+    desire = choice != "refusal" and bool(DESIRE.search(re.sub(r"不喜欢|不想|不希望|不为了|不愿意|没想", "", text)))
+    concern = WORRY.search(unnegated)
+    # A stated constraint can follow the occasion ("a gift, but worried about delivery").
+    focus = topic(unnegated[concern.start():]) if concern else "detail"
+    return Observation(source, CONTACT.sub("[contact]", privacy.scrub(text)),
+                       topic(text) if focus == "detail" else focus, question,
+                       bool(concern), choice, intent, desire and not intent)
+
+
+def review_rows(reviews, product, snapshot, scope, t):
+    for index, review in enumerate(reviews, 1):
+        day = review.get("date")
+        if day and not scope["start_date"] <= day <= scope["date"]:
+            continue
+        source = f'{product} · {snapshot} #{index} · ' + (day or t("评价日期未知", "review date unknown"))
+        yield source, review["text"]
+
+
+def observations(rows):
+    unique = {}
+    for source, text in rows:
+        normalized = " ".join(text.split()).casefold()
+        if normalized and normalized not in unique:
+            unique[normalized] = observe(source, text.strip())
+    return list(unique.values())
+
+
+def priority(item):
+    # A reported choice or a counterexample is worth reading before a bare question.
+    return (item.choice in ("switch", "not_bought"), item.choice in ("bought", "refusal", "repeat"), item.worry, item.desire, item.question, item.intent)
+
+
+def report(items, raw_count, pasted, t):
+    if not items:
+        return t("没有可用评论样本。可粘贴一行一条的已授权评论。", "No comment samples are available. Paste authorized comments on separate lines.")
+    counts = sentiment([{"text":s.text} for s in items])["counts"]
+    buying = sum(s.intent for s in items)
+    questions = sum(s.question for s in items)
+    title = t("粘贴的评论", "Pasted comments") if pasted else t("关联商品评价（独立于达人评论）", "Linked product reviews (separate from creator comments)")
+    lines = [f"{title} · {raw_count}",
+             t(f"忽略空白差异和英文大小写，去重后共 {len(items)} 条，按文本统计，无法推算人数或订单。",
+               f"{len(items)} unique texts after normalizing whitespace and case. People and orders cannot be counted from these texts."),
+             t(f"购买意向线索 {buying}，提问线索 {questions}。词典情绪 · 正向 {counts.get('positive',0)}，负向 {counts.get('negative',0)}，混合 {counts.get('mixed',0)}，未识别 {counts.get('unknown',0)}。",
+               f"Purchase-language matches {buying}, question signals {questions}. Lexicon sentiment · positive {counts.get('positive',0)}, negative {counts.get('negative',0)}, mixed {counts.get('mixed',0)}, unclassified {counts.get('unknown',0)}."),
+             t("样本摘录 · 优先看自述选择、顾虑与偏好", "Excerpts · choices, concerns and preferences first")]
+    for item in sorted(items, key=priority, reverse=True)[:5]:
+        excerpt = item.text[:180] + ("…" if len(item.text) > 180 else "")
+        lines.append(f"• {item.source} · {item.label(t)}\n  {excerpt}")
+    if any(s.topic == "price" and s.question for s in items):
+        lines.append(t("询价不能证明嫌贵。", "Asking the price alone does not establish an objection."))
+    lines.append(t("自述需与同一笔授权记录核对，不能据此认定成交或流失原因。",
+                   "Verify self-reports against the corresponding authorized records. Causes of purchase or loss remain unknown."))
+    return "\n".join(lines)
+
+
+def check_for(key, name, t):
+    check = t(*CHECKS[key])
+    # A scene is a suggested demonstration, never a claim that it happened.
+    if key == "hands" and re.search(r"包|\bbag\b", name, re.I):
+        return replace(check, question=t("到闸机了，卡好拿吗？", "At the gate. Where’s your pass?"),
+                       action=t("一手提早餐，另一手从包里找门卡。", "Hold breakfast in one hand. Find the pass with the other."),
+                       compare=t("换个口袋，再走一次。", "Switch pockets and repeat."),
+                       next_step=t("哪次不用放下早餐？", "Which keeps breakfast in hand?"),
+                       proof=t("同一只包里门卡放在两处的取卡过程", "two trials with the pass in different pockets"))
+    if key == "gift" and re.search(r"杯|\b(?:mug|cup)\b", name, re.I):
+        return replace(check, question=t("拆完礼物，明早会用吗？", "Will they use it tomorrow?"),
+                       action=t("想想对方早晨喝什么，平时用多大的杯子。", "Think about their morning drink and usual cup size."),
+                       compare=t("把两只杯子并排看。", "Put both cups side by side."),
+                       next_step=t("按日常习惯挑。", "Choose for their routine."),
+                       proof=t("礼品杯和常用杯的实物大小对照", "the gift cup next to an everyday cup"))
+    return check
+
+
+def select_check(items, t, name=""):
+    candidates = [x for x in items if x.topic != "detail" and x.choice != "refusal"
+                  and (x.worry or x.desire or x.question or x.choice in ("conditional", "switch", "not_bought", "repeat"))]
+    chosen = max(candidates, key=priority, default=None)
+    return chosen, check_for(chosen.topic if chosen else "detail", name, t)
+
+
+def mismatched(check, name, category):
+    # Only interrupt an obvious mismatch. Unknown categories still get a useful draft.
+    return check in CHECKS["offline"] and bool(re.search(
+        r"美妆个护|食品饮料|护肤|精华液|口红|咖啡|衬衫|\b(?:serum|cosmetics|coffee|shirt|lipstick)\b",
+        name + " " + (category or ""), re.I))
+
+
+def shot_hint(reviews, product, snapshot, scope, english, name, category):
+    def t(zh, en):
+        return en if english else zh
+    items = observations(review_rows(reviews, product, snapshot, scope, t))
+    item, check = select_check(items, t, name)
+    if not item or mismatched(check, name, category):
+        return ""
+    return t(f"评价线索 · {item.source}。建议拍{check.proof}。只把评价当选题，生成图不能代替实测。",
+             f"Review cue · {item.source}. Film {check.proof}. Use reviews for ideas only. Generated images cannot verify performance.")
+
+
+def verification(item, check, t, items):
+    if items and all(x.choice == "refusal" for x in items):
+        return t("样本明确拒绝。停止推销，不再向对方追问。拒绝原因未知。",
+                 "The sample declined. Stop outreach. The reason is unknown.")
+    if item is None:
+        return t("没有足够线索判断购买阻力。访谈最近一次购买和放弃的人，分别问当时想做什么、还比较了什么、最后怎么选。",
+                 "There is too little evidence to identify a barrier. Ask recent buyers and non-buyers what they needed, which alternatives they compared and what they chose.")
+    if item.choice == "bought" and item.worry:
+        return t(f"反例 · {item.source} 提过顾虑，仍自述已购。核对当时如何确认{check.topic}、谁做决定，再查对应的授权订单。",
+                 f"Counterexample · {item.source} reported buying despite a concern. Ask how they checked {check.topic}, who decided and verify the matching order.")
+    if (item.desire and not item.worry) or item.choice == "repeat":
+        return t(f"待验证假设 · 顾客可能想要{check.topic}（依据 · {item.source}）。也要排查{check.alternative}。\n"
+                 f"回访时问上次为什么选它、后来实际怎么用、还考虑过什么。如果换回旧款也能满足，就不能当成独有优势。\n"
+                 f"试着展示{check.proof}，让顾客自己比较。",
+                 f"Hypothesis · {item.source} may value {check.topic}. Check for {check.alternative} too. "
+                 f"Ask how they used it and what else they considered. If their old option works as well, the benefit is not distinctive. Show {check.proof}.")
+    return t(f"待验证假设 · {item.source}。顾客可能要先确认{check.topic}才会决定。也要排查{check.alternative}。\n"
+             f"回访时问上次比较了哪些选项、看过什么、最后怎么选。如果核对后仍因其他条件换款，就要重新判断。\n"
+             f"商家先核实{check.proof}。无法满足就明确说明。顾客核对方式 · {check.action}{check.compare}",
+             f"Hypothesis · {item.source} mentions {check.topic}. A shopper comparing options might need to check it before choosing. Another explanation is {check.alternative}.\n"
+             f"Reconstruct the last comparison. If other constraints still drove a switch, narrow the hypothesis.\n"
+             f"Verify {check.proof} first. Customer check · {check.action} {check.compare}")
+
+
+def draft(check, t, *, name="", community=False, seconds=15):
+    name = name if len(name) <= 50 and usable_copy(name) and "\n" not in name else ""
+    if community:
+        lead = t(f"挑{name}时，", f"Considering {name}? ") if name else ""
+        return lead + t("", " ").join([check.question, check.action, check.compare, check.next_step])
+    boundaries = (0, 3, 9, 12, 15) if seconds == 15 else (0, 3, 12, 20, 25)
+    actions = t((f"展示{name or '所选款'}，授权音乐起", f"展示{check.proof}，音乐压低", "定格对照处", "回到所选款"),
+                (f"Show {name or 'the variant'}, start licensed music", f"Show {check.proof}, lower music",
+                 "Hold on the comparison", "Return to the item"))
+    lines = (check.question, check.action, check.compare, check.next_step)
+    return "\n".join(t(f"{a}–{b} 秒｜{action}｜「{line}」", f"{a}–{b} s | {action} | “{line}”")
+                     for a, b, action, line in zip(boundaries, boundaries[1:], actions, lines))
+
+
+# Model output is a draft. Reject obvious internal notes, contact details and promises
+# that a price snapshot or a customer comment cannot verify.
+UNSUPPORTED = re.compile(
+    r"\[(?:您的|你的|姓名|公司|品牌|your )|已收到您的|已确认合作|感谢您的回复|最近有位朋友|https?://|待填|待核实|占位|补充价格|制作说明|粘贴第|窗口内记录|#detail|GMV|\b(?:USD|CNY|GBP|EUR)\b|\[contact\]|\[email\]|\[credential\]|[￥¥$]|"
+    r"限时|仅剩|最后.*名额|保证|承诺|必买|全网|销量第一|最畅销|好评如潮|零风险|最低价|绝对|百分百|包邮|免费退|必达|人人|百分之百|实测|亲测|亲身体验|销量破|客户都说|万人回购|包治|包退|包换|"
+    r"[零一二三四五六七八九十\d]+\s*(?:元|折|%|块钱|[万千百][人件套]|星好评|天无理由|天见效)|"
+    r"已售|卖出|售出|用户反馈|客户好评|好评率|无条件退|下单立减|立省|错过不再|包到|次日达|治愈|无副作用|"
+    r"guarantee|best.selling|sold out|five.star|limited time|only \d+ left|free (?:returns|shipping)|production note|pasted line",
+    re.I,
+)
+
+
+def with_voiceover(draft, reply):
+    """Only the four spoken lines can change. Keep the planned demonstration intact."""
+    shots = draft.splitlines()
+    lines = [line.strip().strip('「」“”"') for line in reply.splitlines() if line.strip()]
+    if len(lines) != 4 or len(shots) != 4 or not usable_copy(reply, draft):
+        return ""
+    spoken = []
+    for shot, line in zip(shots, lines):
+        if not line or re.search(r"^\d|[|｜:：]|画面|配乐|口播|voiceover|music", line, re.I):
+            return ""
+        opening, closing = ("「","」") if shot.endswith("」") else ("“","”")
+        prefix, _, original = shot.rpartition(opening)
+        if len(line) > 2 * len(original):
+            return ""
+        spoken.append(prefix+opening+line+closing)
+    return "\n".join(spoken)
+
+
+def usable_copy(text, material=None):
+    if not text.strip() or UNSUPPORTED.search(text) or CONTACT.search(text) or privacy.scrub(text) != text:
+        return False
+    return material is None or grounded_numbers(text, material)
+
+
+def repeated_titles(text):
+    titles = [re.sub(r"^\s*(?:[-•]|\d+[.、)])\s*", "", line).strip().casefold()
+              for line in text.splitlines() if line.strip()]
+    return len(titles) != len(set(titles))
+
+
+def specific_question(text, references, english):
+    if len(text) > (160 if english else 45) or not re.fullmatch(r"[^?？\n]+[?？]", text):
+        return False
+    return (any(r["label"].casefold() in text.casefold() for r in references)
+            or topic(text) != "detail"
+            or bool(re.search(r"退款|订单|顾客|报价|达人|库存|样品|投放|退货|refund|order|creator|quote|stock|sample|campaign", text, re.I)))
+
+
+def grounded_numbers(text, material):
+    def numbers(value):
+        return set(re.findall(r"\d+(?:[.,]\d+)?", value))
+    return numbers(text) <= numbers(material)
+
+
+def usable_analysis(text, evidence):
+    if not grounded_numbers(text, evidence) or CONTACT.search(text) or privacy.scrub(text) != text:
+        return False
+    # Missing video links do not mean the recorded creator metrics are missing.
+    for metric in ("GMV", "销量", "units sold"):
+        if re.search(rf"{metric}\s+\d", evidence, re.I) and re.search(
+                rf"(?:未记录|未提及|未提供|没有|缺少|missing|no recorded)[^。.!?\n]{{0,14}}{metric}", text, re.I):
+            return False
+    if re.search(r"确认流失|已证实成交|一定会买|保证成交|guaranteed sales|confirmed churn", text, re.I):
+        return False
+    return all(quote in evidence for quote in re.findall(r'[“「"]([^”」"\n]+)[”」"]', text))
+
+
+BUYER_QUESTION = re.compile(
+    r"为什么.{0,10}(?:没买|不买|放弃购买|会买|回购|复购|犹豫)|购买(?:动机|顾虑|阻力|理由)|卖点.{0,8}(?:劝退|顾虑|代价|取舍)|"
+    r"(?:顾客|消费者|买家).{0,8}(?:顾虑|担心|想要)|(?:评论|评价).{0,10}(?:需求|意向|顾虑)|"
+    r"why (?:did|do|would|didn't|don't) (?:people|customers|shoppers|buyers) .{0,20}(?:buy|choose|return)|purchase (?:barriers|motivation)",
+    re.I,
+)
+COPY_TOOLS = {"promotion", "title", "product_title", "outreach"}
+
+
+def brief_name(text):
+    name = re.split(r"[，,。?？!！、；;\n｜|]", text, maxsplit=1)[0].strip()
+    name = re.sub(r"^(?:品名|商品名?|产品名?|product)\s*[:：]\s*", "", name, flags=re.I)
+    if len(name) > 50 or re.search(r"想要|想强调|帮我|请写|主打|邀约|顾客|推广|希望|不确定|待定|未提供|限量|杀菌|无副作用|治愈|write |promote ", name, re.I):
+        return ""
+    return name.removeprefix("大容量") if usable_copy(name) else ""
+
+
+def creative(tool, text, english):
+    def t(zh, en):
+        return en if english else zh
+    name = brief_name(text)
+    check = check_for(topic(text), name, t)
+    if mismatched(check, name, ""):
+        return t("请确认商品名和断网测试是否对应。", "Check that offline operation applies to this product.")
+    if tool == "promotion":
+        seconds = 15 if re.search(r"(?<!\d)15\s*(?:秒|s)", text, re.I) else 25
+        return draft(check, t, name=name, seconds=seconds)
+    if not name:
+        return t("请把商品名放在第一行，再写已核对的规格或使用场景。", "Start with the product name on its own line, then add confirmed specifications or a use case.")
+    if tool == "title":
+        return "\n".join([f"{name} · {check.question}",
+                          t(f"选{name}，先看{check.proof}", f"Choosing {name}? Check {check.proof}"),
+                          f"{name} · {check.compare}"])
+    if tool == "product_title":
+        # Only carry whole, unqualified dimensions or counts into the title.
+        specs = [s.strip() for s in re.split(r"[，,。\n、；;｜|]", text)[1:]
+                 if re.fullmatch(r"\d+(?:\.\d+)?\s*(?:ml|l|kg|g|cm|mm|oz|毫升|升|千克|克|厘米|毫米|件装|只装)", s.strip(), re.I)]
+        if not specs:
+            return name + t("\n\n请核对包装上的型号或规格，确认后再加到标题。", "\n\nConfirm the model or size on the package before adding it.")
+        return f"{name} {' '.join(specs)}\n{' '.join(specs)} · {name}"
+    return t(f"合作邀请｜{name} · {check.question}\n\n你好，想邀请你围绕这个问题拍一段短视频。能否展示{check.proof}？"
+             "请按实际体验说明哪些情况不适合。\n\n如果适合你的受众，方便分享相关作品、档期和报价吗？样品、交付、使用权和结算方式双方确认后再安排。谢谢！",
+             f"Collaboration idea | {name} · {check.question}\n\nHello, would you be open to filming {check.proof}? "
+             "Please include any limitations you observe. If this fits your audience, could you share a related example, availability and rates? "
+             "Let's agree on samples, deliverables, usage rights and payment before proceeding.")

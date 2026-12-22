@@ -136,9 +136,14 @@ export function decisionForm(data, esc) {
   const s = data.decision_evidence;
   if (!s) return '';
   const summary = changeSummary(s);
+  const research = skill => esc('#agent?'+new URLSearchParams({skill,product_id:s.product,
+    source:s.source,market:s.market,date:s.date,days:s.days}));
   return '<section class="panel" data-decision-panel><h2 data-ui-label>选品判断</h2>' +
     (summary ? '<p class="change-summary">'+esc(summary)+'</p>' : '') + marketRisk(data,esc) +
     evidenceTable(s,esc) + videoEvidence(s,esc) + evidenceHelp(s,data.market_reconciliation,esc) +
+    '<div class="reason-choices"><span>'+copy('用这款商品','Use this product')+'</span>'+
+    '<a class="text-link" data-product-research href="'+research('opportunity')+'">'+copy('从评价找需求线索','Explore review evidence')+'</a>'+
+    '<a class="text-link" data-product-script href="'+research('video_script')+'">'+copy('起草带货脚本','Draft a product video')+'</a></div>'+
     '<div class="reason-choices"><span>'+copy('写入判断','Start with')+'</span>'+
     [copy('跟进','Follow up'),copy('暂缓','Hold')].map(label=>'<button type="button" class="btn" data-reason-prefix="'+label+' · ">'+label+'</button>').join('')+'</div>'+
     '<form id="research-decision">' +

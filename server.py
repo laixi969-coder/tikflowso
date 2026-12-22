@@ -40,6 +40,7 @@ import contacts
 import feeds
 import partnerships
 import studio
+import purchase
 import stream
 import export_jobs
 import insights
@@ -491,13 +492,16 @@ class Handler(BaseHTTPRequestHandler):
         if path=="/api/product-brief":
             scope=analytics.scope_for(db,params)
             item=ws.ident(params.get("product_id"),160)
-            row=db.execute("""SELECT name,category FROM analytics_daily WHERE source=:source AND
+            row=db.execute("""SELECT name,category,date,profile_json FROM analytics_daily WHERE source=:source AND
                 market=:market AND kind='products' AND id=:item AND date BETWEEN :start_date AND :date
                 ORDER BY date DESC LIMIT 1""",{**scope,"item":item}).fetchone()
             if not row:
                 raise LookupError("当前市场和时间范围内没有此商品")
             research_usage.preview(db,user["id"],ws.workspace(user),self.draft_scope(user),not user["email"],scope,item)
-            return {**dict(row),"product_id":item}
+            reviews = json.loads(row["profile_json"] or "{}").get("reviews", [])
+            hint = purchase.shot_hint(reviews, item, row["date"], scope, params.get("locale")=="en-US",
+                                      row["name"], row["category"])
+            return {"name":row["name"], "category":row["category"], "product_id":item, "shot_hint":hint}
         if path=="/api/product-examples":
             # No arbitrary queries, quota use or synthetic visits to the research funnel.
             ws.check_source(db,user,"demo")
