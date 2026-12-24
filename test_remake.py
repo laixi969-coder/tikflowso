@@ -20,7 +20,7 @@ import model_spend
 import platform_admin
 import privacy
 import workspace as ws
-from remake import catalog, media, platforms, share, store, works
+from remake import catalog, media, models, platforms, share, store, video_edits, works
 
 
 class Gateway(BaseHTTPRequestHandler):
@@ -228,6 +228,75 @@ class RemakeTests(unittest.TestCase):
         self.assertEqual(platforms.listing(self.conn,2)['items'],[])
 
     @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'),'requires FFmpeg')
+    def test_six_shots_round_on_one_timeline(self):
+        clip = Path('qa/samples/vision/two-shots.mp4').read_bytes()
+        raw = media.assemble(self.path.parent, [clip]*6, [2.52]*5+[2.4], False)
+        self.assertTrue(raw)
+        out = self.path.parent/'final.mp4'
+        n = media.run('ffprobe', ['-v','error','-select_streams','v:0','-show_entries','stream=nb_frames',
+                                  '-of','csv=p=0',out]).stdout
+        self.assertEqual(int(n), 360)
+        self.assertEqual(media.movie(out), (15.0, False))
+
+    def test_spoken_language_and_caption_quality(self):
+        shot = dict(prompt='Look at this', action='raise hand', camera='wide', scene='indoors',
+                    seconds=3, dialogue='The 50 mL bottle is $49.')
+        actor = dict(voice_uri='', voice=None, portrait_uri='')
+        content = models.video_content(shot, b'test', actor, 'native')
+        self.assertIn('美式英语', content[0]['text'])
+        self.assertNotIn('普通话', content[0]['text'])
+        self.assertIn('普通话', models.video_content(
+            {**shot,'dialogue':'看瓶身'}, b'test', actor, 'native', language='zh-CN')[0]['text'])
+        def caption(text, duration=3, line=shot['dialogue']):
+            return video_edits.captions([dict(text=text, start=0, end=duration)],3,[{**shot,'dialogue':line}])
+        self.assertIn('50 ml', caption('50 ml for USD 49.00'))
+        for wrong in ('30 mL for $49', '50 mL for £49', '50 mL for $39'):
+            with self.assertRaisesRegex(ValueError, '不符'):
+                caption(wrong)
+        with self.assertRaisesRegex(ValueError, '超出'):
+            caption('Cannot fit all these words', .25)
+        with self.assertRaisesRegex(ValueError, '否定词'):
+            caption('It is waterproof', line='It is not waterproof')
+
+    @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'),'requires FFmpeg')
+    def test_edit_fourth_of_six_shots_reuses_five_saved_files(self):
+        self.save()
+        self.enterContext(platforms.scope(self.conn,1))
+        ref = Path('qa/samples/vision/two-shots.mp4')
+        self.server.clip = ref.read_bytes()
+        source = self.path.parent/'six.mp4'
+        media.ff('-stream_loop','2','-i',ref,'-c','copy','-an',source)
+        ident = works.create(self.conn,self.user,{'mode':'live','transcript':'口播'},upload=source.read_bytes())['id']
+        self.conn.commit()
+        def next_stage(stage, kind=None, **args):
+            if kind:
+                with self.conn:
+                    works.enqueue(self.conn,self.user,ident,kind,dict(revision=works.detail(1,ident)['revision'], **args))
+            self.assertTrue(works.run_one(self.connect))
+            value = works.detail(1,ident)
+            self.assertEqual(value['stage'],stage,value['task'])
+            return value
+        def segments():
+            return dict(self.conn.execute('SELECT shot, clip FROM remake_segments WHERE remake_id=?',(ident,)))
+        self.assertEqual(len(next_stage('analyzed')['shots']),6)
+        actor = works.create_actor(1,1,{'name':'人物','photo':'data:image/jpeg;base64,'+self.server.photo})
+        next_stage('board','board',actor_id=actor)
+        work = next_stage('complete','render',sound='silent')
+        before = segments()
+        self.assertEqual((len(before),len(self.server.images),len(self.server.videos)),(6,6,6))
+        ident = works.variant(1,1,ident,dict(revision=work['revision'], request_id='d'*32))
+        next_stage('board','board',redo=3)
+        keep = [0,1,2,4,5]
+        self.assertEqual(segments(),{i:before[i] for i in keep})
+        # A different response lets the test distinguish a re-render from reuse.
+        self.server.clip = source.read_bytes()
+        result = next_stage('complete','render',sound='silent')
+        self.assertEqual(result['reused_shots'], keep)
+        self.assertEqual((len(self.server.images),len(self.server.videos)),(7,7))
+        after = segments()
+        self.assertEqual([i for i in range(6) if before[i]!=after[i]],[3])
+
+    @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'),'requires FFmpeg')
     def test_generated_shots_resume_and_export(self):
         self.save()
         self.enterContext(patch.object(model_spend,'trusted_local',return_value=False))
@@ -288,3 +357,29 @@ class RemakeTests(unittest.TestCase):
             self.assertIn('shot-02/board.jpg',zipped.namelist())
         self.assertEqual(share.playable({'video':{'play_addr':{'url_list':['https://example.org/ref.mp4']}}}),
                          'https://example.org/ref.mp4')
+
+        original = ident
+        ident = works.variant(1,1,original,dict(revision=work['revision'], request_id='c'*32))
+        work = works.detail(1,ident)
+        shots = work['shots']
+        shots[1]['dialogue'] = '这句话太长了' * 6
+        works.update_board(1,ident,dict(revision=work['revision'],shots=shots))
+        def submit(kind, **args):
+            with self.conn:
+                works.enqueue(self.conn,self.user,ident,kind,dict(revision=works.detail(1,ident)['revision'], **args))
+        with self.assertRaisesRegex(ValueError, '第 2 镜口播.*超出'):
+            submit('render',sound='native',motion=True)
+        self.assertEqual(len(self.server.videos), 2)
+        shots[1].update(dialogue='只改第二镜', prompt='新商品特写')
+        works.update_board(1,ident,dict(revision=works.detail(1,ident)['revision'],shots=shots))
+        submit('board',redo=1)
+        finish('board')
+        submit('render',sound='native',motion=True)
+        work = finish('complete')
+        self.assertEqual(work['reused_shots'], [0])
+        self.assertEqual((len(self.server.images), len(self.server.videos)), (3, 3))
+        self.assertIn('只改第二镜',self.server.videos[-1]['content'][0]['text'])
+        self.assertEqual(works.blob(original,'final'),output.read_bytes())
+        charge = self.conn.execute("""SELECT sum(charged) FROM model_calls c JOIN cost_attempts a ON a.id=c.attempt_id
+                                     WHERE a.output=? AND model=?""",(ident,video)).fetchone()[0]
+        self.assertEqual(charge, 1_200_200)

@@ -2,6 +2,7 @@ import "./resource-center.js";
 import {capacityPanel,bindCapacity} from './monitor-capacity.js';
 import { localMessage } from "./locale.js";
 import {decisionHistory,reviewDecision} from './research-decisions.js';
+import {unitEconomics,terms} from './unit-economics.js';
 import { renderTranslation } from "./text-translation.js";
 const tools = {
   text_translate: ['文本翻译', '翻译搜索词、商品名与其他文字。'],
@@ -95,7 +96,7 @@ function bindMonitorControls(root,c,kind,status){
   let searchSeq=0, selectedScope;
   finder.oninput=()=>{searchSeq++;starter.hidden=true;};
   mountForm(root,'find-monitor',async(d,out)=>{
-    const seq=++searchSeq,params={...scopeFor(c),kind:d.kind,q:d.query.trim(),limit:'25'};
+    const seq=++searchSeq,params={...scopeFor(c),kind:d.kind,q:d.query.trim(),limit:'25',intent:'lookup'};
     starter.hidden=true;
     if(!params.q)throw Error('请输入名称或 ID');
     const result=await get('rankings?'+new URLSearchParams(params));
@@ -126,7 +127,7 @@ async function researchLists(root,c,view){
     prefix+=panel('已收藏的灵感',topics.map((r,i)=>'<article class="tf-row"><div><small>'+esc(r.market+' · '+r.date+' · '+r.days+'d')+'</small><a class="tf-entity" href="'+esc(link(r.group==='script'?'inspiration':'trends',r))+'">'+esc(r.topic)+'</a></div><button class="btn" data-remove-topic="'+i+'">移除</button></article>').join(''));
   }
   root.onclick=async e=>{
-    const review=e.target.closest('[data-compare-decision],[data-older-decisions],[data-download-decision]');
+    const review=e.target.closest('[data-compare-decision],[data-older-decisions],[data-download-decision],[data-observe-decision],[data-publications]');
     if(review)return reviewDecision(review,get,esc);
     const b=e.target.closest('[data-remove-topic]');
     if(b)try{await get('saved-topics',{...topics[Number(b.dataset.removeTopic)],remove:true});await researchLists(root,c,view);}catch(err){b.textContent=err.message;}
@@ -148,7 +149,7 @@ async function researchLists(root,c,view){
   if(isMon){bindMonitorControls(root,c,kind,status);const btn=document.createElement('button');btn.className='btn';btn.textContent='刷新监控记录';btn.onclick=()=>researchLists(root,c,view);root.querySelector('.tf-monitor').parentElement.querySelector('h2').after(btn);}
   root.onclick=async e=>{
     const b=e.target.closest('button');if(!b)return;
-    if(b.matches('[data-remove-topic],[data-compare-decision],[data-older-decisions],[data-download-decision]'))return removeTopic(e);
+    if(b.matches('[data-remove-topic],[data-compare-decision],[data-older-decisions],[data-download-decision],[data-observe-decision],[data-publications]'))return removeTopic(e);
     const action=Object.keys(b.dataset)[0],r=rows[Number(b.dataset[action])];if(!['delete','status','threshold'].includes(action)||!r)return;
     let data=action==='threshold'?{mid:r.mid,threshold:root.querySelector('[data-th="'+b.dataset.threshold+'"]').value||null}:action==='status'?{mid:r.mid,status:r.status==='active'?'completed':'active'}:{...r,remove:true};
     b.disabled=true;
@@ -157,12 +158,11 @@ async function researchLists(root,c,view){
 }
 function calculator(root,c){
   const money=c.meta?.currency||'USD';
-  root.innerHTML=panel('单件利润测算',form('calc','<label>币种<select name="currency">'+[...new Set([money,'USD','GBP','IDR','MYR','CNY','EUR','THB','VND','PHP','SGD','MXN','BRL','JPY'])].map(code=>'<option '+(code===money?'selected':'')+'>'+code+'</option>').join('')+'</select></label><div class="tf-fields">'+[
-    ['售价','price',50],['货品成本','cost',18],['履约运费','ship',5],['其他固定费用','other',0],['平台费率 %','fee',6],['达人佣金率 %','commission',10]
-  ].map(([l,k,v])=>field(l,k,'number',v,'required min="0" step="any"')).join('')+'</div>'+note('初始数值仅供试算，可按实际合同修改。'),'计算利润'));
+  const example={price:50,cost:18,ship:5,other:0,fee:6,commission:10};
+  root.innerHTML=panel('单件利润测算',form('calc','<label>币种<select name="currency">'+[...new Set([money,'USD','GBP','IDR','MYR','CNY','EUR','THB','VND','PHP','SGD','MXN','BRL','JPY'])].map(code=>'<option '+(code===money?'selected':'')+'>'+code+'</option>').join('')+'</select></label><div class="tf-fields">'+
+    Object.entries(terms).map(([k,l])=>field(l,k,'number',example[k],'required min="0" step="any"')).join('')+'</div>'+note('初始数值仅供试算，可按实际合同修改。'),'计算利润'));
   mountForm(root,'calc',(d,out)=>{
-    const sum=Number(d.cost)+Number(d.ship)+Number(d.other), rate=(Number(d.fee)+Number(d.commission))/100;
-    const profit=d.price*(1-rate)-sum;
+    const {fixed:sum,rate,profit}=unitEconomics(d);
     const line=(label,value)=>localMessage(label)+'　'+value;
     const breakEven=rate<1?d.currency+' '+(sum/(1-rate)).toFixed(2):sum>0?localMessage('费率达到或超过 100%，无正数解'):
       rate===1?localMessage('任意售价均盈亏平衡'):d.currency+' 0.00';
@@ -291,6 +291,9 @@ async function account(root,c){
     root.insertAdjacentHTML('beforeend','<details><summary>找回密码</summary>'+form('password-reset',field('找回凭证','token','password','','required')+pw(true),'设置新密码')+'</details>');
     mountForm(root,'password-reset',async(d,out)=>{await get('password/reset',d);show(out,'密码已更新，请重新登录。');});
     const resume = c.params.resume==="content" ? {tool:"content",...scopeFor(c),product_id:c.params.product_id||""} : null;
+    if (resume) for (const key of ["chat","turn","revision","decision_id","decision_version"]) {
+      if (c.params[key]) resume[key] = c.params[key];
+    }
     if (resume) root.insertAdjacentHTML("afterbegin",'<p class="resume-brief">'+localMessage("登录后继续制作商品素材")+' · '+esc(resume.product_id)+'</p>');
     for (const action of ["login","register"]) mountForm(root,action,async d=>{
       if(action==="register") d.referral_consent=d.referral_consent==="yes";
@@ -410,7 +413,7 @@ async function resources(root,c){
     example.disabled=true;
     const kind=example.dataset.guideDetail,scope=scopeFor(c),message=example.parentElement.querySelector('[role=status]');
     try{
-      const data=await get('rankings?'+new URLSearchParams({...scope,kind,limit:'1'}));
+      const data=await get('rankings?'+new URLSearchParams({...scope,kind,limit:'1',intent:'lookup'}));
       if(!example.isConnected)return;
       if(data.items.length)location.hash=link('detail',{...scope,kind,id:data.items[0].id});
       else message.textContent=localMessage('当前窗口没有可查看的对象，请调整市场或日期。');

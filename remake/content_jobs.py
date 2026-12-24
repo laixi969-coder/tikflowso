@@ -13,7 +13,7 @@ import control_settings
 import model_spend
 import workspace as ws
 from . import content_media as cm, media, models, platforms, works
-from .content_store import authorize, content, save_asset, text
+from .content_store import authorize, content, research_fields, save_asset, text
 from .store import dumps, uid, using
 
 ROUTES = {
@@ -64,6 +64,7 @@ def spec_for(data):
     if not isinstance(roles, list) or len(roles) != len(refs) or not all(x in ROLES for x in roles):
         raise ValueError("请确认每张图的用途")
     spec = {
+        **research_fields(data),
         "refs": [ws.ident(x) for x in refs],
         "roles": roles,
         "kind": kind,
@@ -107,13 +108,19 @@ def inputs(db, user, spec):
     kind = spec["kind"]
     if kind not in LOCAL and any(not a["mime"].startswith("image/") for a in assets):
         raise ValueError("此步骤需要静图")
-    if kind in ("still", "motion") and assets[0]["sku"] and assets[0]["sku"] != spec["sku"]:
-        raise ValueError("首张实物或微动首帧的 SKU 不匹配")
-    if kind == "still" and any(
-        role == "商品实物" and a["sku"] and a["sku"] != spec["sku"]
-        for a, role in zip(assets, spec["roles"])
-    ):
-        raise ValueError("实物图包含其他 SKU，请分开制作")
+    # An old SKU may legitimately supply a composition or a background. Every
+    # visible page of a local cut, by contrast, becomes part of its product claim.
+    for a, role in zip(assets, spec["roles"]):
+        if kind == "analyse" or (kind == "still" and role not in ("商品实物", "商品", "首帧")):
+            continue
+        for key, label in (("product", "商品 ID"), ("sku", "SKU"), ("source", "研究来源")):
+            value = a["sku"] if key == "sku" else a["details"].get(key)
+            if value and spec[key] and value != spec[key]:
+                raise ValueError(f"素材「{a['name']}」的{label}与目标不符，请换图或分开制作")
+            if value:
+                spec[key] = value
+    if kind in LOCAL and spec["product"] and not spec["sku"]:
+        raise ValueError("请选择商品款色或临时 SKU，再合成短片")
     if kind == "motion" and spec["resolution"] not in sizes():
         raise ValueError("该清晰度尚未开放")
     if kind == "motion" and not spec["sku"]:
@@ -129,12 +136,11 @@ def inputs(db, user, spec):
             or not -1 <= spec["index"] < len(shots)
         ):
             raise ws.RequestError(409, "目标时间轴已更新或尚未完成，请重新预览")
-        if (
-            spec["index"] >= 0
-            and assets[0]["mime"] == "video/mp4"
-            and assets[0]["details"]["seconds"] + 1 / 48 < shots[spec["index"]]["seconds"]
-        ):
-            raise ValueError("片段短于目标镜头，请先调整时长或改为追加")
+        if spec["index"] >= 0 and assets[0]["mime"] == "video/mp4":
+            edges = media.timeline(s["seconds"] for s in shots)
+            i = spec["index"]
+            if assets[0]["details"]["seconds"] + 1 / 48 < (edges[i+1] - edges[i]) / 24:
+                raise ValueError("片段短于目标镜头，请先调整时长或改为追加")
     return assets
 
 

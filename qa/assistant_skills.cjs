@@ -2,7 +2,7 @@
 const assert=require('node:assert/strict');
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path');
 const {spawn}=require('node:child_process'),{once}=require('node:events'),{createInterface}=require('node:readline');
-const {chromium}=require(process.env.PLAYWRIGHT_CORE||'/opt/homebrew/lib/node_modules/rea-agents/node_modules/playwright-core');
+const {chromium}=require(process.env.PLAYWRIGHT_CORE||'playwright-core');
 const root=path.resolve(__dirname,'..'),dir=fs.mkdtempSync(path.join(os.tmpdir(),'tikflowso-skills-'));
 const env=Object.fromEntries(Object.entries(process.env).filter(([key])=>!key.startsWith('TIKFLOWSO_')));
 env.TIKFLOWSO_ENV_FILE=path.join(dir,'empty.env');env.DASHSCOPE_API_KEY='';
@@ -54,6 +54,11 @@ async function main(){
           await turn.locator('[data-draft]').fill(edited);
           const next=page.waitForEvent('download');await turn.locator('[data-download-draft]').click();
           assert.equal(fs.readFileSync(await (await next).path(),'utf8'),edited);
+          await turn.locator('[data-shootable]').selectOption('0');
+          await turn.locator('[data-save-draft]:not([data-produce])').click();
+          await turn.getByText('已保存 v1',{exact:true}).waitFor();
+          assert.equal(await turn.locator('[data-shootable]').inputValue(),'0');
+          savedDraft=edited;
         }
         chat=await page.locator('[data-history]').inputValue();
       }
@@ -61,6 +66,14 @@ async function main(){
     await page.goto(url+'&chat='+chat);await page.locator('[data-turns] article').nth(11).waitFor();
     await page.reload();
     const restored=page.locator('[data-turns] article').filter({hasText:'拍摄自然光下的展示'});
+    assert.equal(await restored.locator('[data-draft]').inputValue(),savedDraft);
+    assert.ok(await restored.locator('[data-shootable]').isDisabled());
+    await restored.locator('summary').click();
+    await restored.locator('[data-draft]').fill('现场拍摄草稿 QA 第二稿');
+    await restored.locator('[data-save-draft]:not([data-produce])').click();
+    await restored.getByText('已保存 v2',{exact:true}).waitFor();
+    await restored.locator('[data-load-version]').selectOption('1');
+    await restored.getByText('v1 · 改动未保存',{exact:true}).waitFor();
     assert.equal(await restored.locator('[data-draft]').inputValue(),savedDraft);
     await page.locator('[data-locale-toggle]').click();
     await page.locator('[data-group=operations]').click();
@@ -74,16 +87,17 @@ async function main(){
     let posts=0;
     page.on('request',r=>{if(r.url().endsWith('/api/assistant/ask'))posts++;});
     await page.setViewportSize({width:390,height:844});
-    for(const [link,skill] of [['research','opportunity'],['script','video_script']]){
+    for(const [link,skill] of [['creators','creator_fit'],['research','opportunity'],['script','video_script']]){
       await page.goto(base+'/#detail?kind=products&id=p01&market=GB&source=demo&days=7&date=2026-11-15');
       const action=page.locator('[data-product-'+link+']');
       await action.scrollIntoViewIfNeeded();
       if(process.env.QA_SHOTS)await page.screenshot({path:path.join(process.env.QA_SHOTS,'product.png')});
       await action.click();
       await page.locator('[data-skill="'+skill+'"][aria-pressed=true]').waitFor();
-      assert.equal(await page.locator('[name=focus]').inputValue(),'p01');
+      assert.equal(await page.locator('[name=focus]').inputValue(),skill==='creator_fit'?'':'p01');
+      if(skill==='creator_fit')assert.equal(await page.locator('[name=product_id]').inputValue(),'p01');
       assert.equal(posts,0);
-      assert.ok(await page.locator('[name=comments]').isVisible());
+      assert.equal(await page.locator('[name=comments]').isVisible(),skill!=='creator_fit');
       assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     }
     await page.locator('[name=comments]').fill('Can I use this offline?');
@@ -100,6 +114,64 @@ async function main(){
     await page.locator('[data-turns] summary').click();
     assert.match(await page.locator('[data-draft]').inputValue(),/delivery estimate/);
     if(process.env.QA_SHOTS)await page.screenshot({path:path.join(process.env.QA_SHOTS,'script.png')});
+    await page.locator('[data-skill=creator_fit]').click();
+    assert.equal(await page.locator('[name=focus]').inputValue(),'');
+    assert.equal(await page.locator('[name=product_id]').inputValue(),'p01');
+    const creator=page.waitForRequest(r=>r.url().endsWith('/api/assistant/ask'));
+    await page.getByRole('button',{name:'Run template'}).click();
+    const creatorInput=(await creator).postDataJSON();
+    assert.equal(creatorInput.product_id,'p01');
+    assert.equal(creatorInput.focus,'');
+    await page.locator('[data-turns] article').nth(2).waitFor();
+    await page.locator('[data-skill=opportunity]').click();
+    await page.locator('[name=comments]').fill('What size should I choose?\nWill it arrive by Friday? private-QA');
+
+    await page.getByRole('button',{name:'Run template'}).click();
+    await page.locator('[data-cue-choice]').selectOption('1');
+    await page.locator('[data-use-cue]').click();
+    assert.match(await page.locator('[data-selected-cue]').innerText(),/private-QA/);
+    assert.ok(await page.locator('[name=comments]').isHidden());
+    const follow=page.waitForRequest(r=>r.url().endsWith('/api/assistant/ask'));
+    await page.getByRole('button',{name:'Run template'}).click();
+    const followInput=(await follow).postDataJSON();
+    assert.equal(followInput.focus,'p01');
+    assert.ok(followInput.cue_turn);
+    assert.equal(followInput.cue_index,1);
+    assert.doesNotMatch(JSON.stringify(followInput),/private-QA/);
+    const script=page.locator('[data-turns] article').nth(4);
+    await script.locator('summary').click();
+    const scriptText=await script.locator('[data-draft]').inputValue();
+    assert.match(scriptText,/delivery estimate/);
+    assert.doesNotMatch(scriptText,/private-QA/);
+    const finalScript=scriptText.replace('Show ', 'Final take. Show ');
+    assert.match(finalScript,/Final take/);
+    await script.locator('[data-draft]').fill(finalScript);
+    const handoff=page.waitForURL(/#creative\?tool=content&/);
+    await script.locator('[data-produce]').click();
+    await handoff;
+    const href=page.url();
+    assert.doesNotMatch(href,/private-QA|Final|Friday/);
+    const ref=new URLSearchParams(href.split('?')[1]);
+    for(const [key,value] of Object.entries({market:'GB',source:'demo',date:'2026-11-15',days:7,product_id:'p01',revision:1}))
+      assert.equal(ref.get(key),String(value));
+    const handoffBody=await (await page.request.get(base+'/api/assistant/draft?'+ref)).json();
+    assert.equal(handoffBody.draft,finalScript);
+    assert.doesNotMatch(JSON.stringify(handoffBody),/private-QA|Friday/);
+    await page.locator('[data-resume-content]').click();
+    const register=page.locator('[data-action=register]');
+    await register.locator('[name=name]').fill('Script QA');
+    await register.locator('[name=email]').fill('script-qa@example.test');
+    await register.locator('[name=password]').fill('test-qa-script-1234');
+    await register.locator('button[type=submit]').click();
+    const confirmed=page.locator('[data-confirmed-script]');
+    await confirmed.waitFor();
+    assert.match(await confirmed.textContent(),/Final take/);
+    assert.doesNotMatch(await confirmed.textContent(),/private-QA|Friday/);
+    const prompt=page.locator('.ct [name=prompt]');
+    assert.equal(await prompt.inputValue(),'');
+    await page.locator('[data-use-shot]').nth(1).click();
+    assert.match(await prompt.inputValue(),/Final take/);
+    assert.doesNotMatch(await prompt.inputValue(),/private-QA|Friday/);
     await page.locator('[data-locale-toggle]').click();
     for(const [tool,brief,expected] of [
       ['promotion','通勤衬衫，尺码怎么选？限时五折','量尺起止点'],
@@ -116,7 +188,7 @@ async function main(){
       assert.doesNotMatch(await form.locator('output').innerText(),/限时|全网|佣金未定/);
     }
     assert.deepEqual(errors,[]);
-    console.log('PASS 4 groups / 12 empty-key templates, comments, downloaded draft, two languages, history, empty results, free question, mobile SKU handoff and script');
+    console.log('PASS 12 templates, saved revisions, cue to script, mobile registration, approved shot handoff, two languages and creator scope');
   }finally{await browser.close();}
 }
 main().catch(e=>{console.error(e);process.exitCode=1;}).finally(()=>{server.kill();fs.rmSync(dir,{recursive:true,force:true});});

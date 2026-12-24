@@ -10,7 +10,7 @@ import urllib.error
 import model_spend
 import vision
 import workspace as ws
-from . import motion as remake_motion, network, platforms, video_edits
+from . import motion as remake_motion, network, platforms, quality, video_edits
 from .store import db
 
 SHOT_FIELDS = ('title', 'purpose', 'camera', 'action', 'scene', 'dialogue', 'prompt')
@@ -51,16 +51,16 @@ def validate_plan(plan, count):
             raise ValueError('无效的原片关键帧编号')
 
 
-def analyze(title, transcript, observations, motion):
+def analyze(title, transcript, observations, motion, language=None):
     shots, summaries = [], []
     for offset in range(0,len(observations),6):
-        plan, ident = analyze_batch(title,transcript,observations[offset:offset+6],motion[offset:offset+6])
+        plan, ident = analyze_batch(title,transcript,observations[offset:offset+6],motion[offset:offset+6],language)
         shots.extend(plan['shots'])
         summaries.append(plan['summary'])
     return {'summary':'\n'.join(summaries), 'shots':shots}, ident
 
 
-def analyze_batch(title, transcript, observations, motion):
+def analyze_batch(title, transcript, observations, motion, language=None):
     schema = {'summary': '核心表达及可迁移的拍法', 'shots': [
         {**dict.fromkeys(SHOT_FIELDS, '文字'), 'keyframe': '0–2'}]}
     content = [{'type': 'text', 'text': json.dumps({
@@ -71,7 +71,8 @@ def analyze_batch(title, transcript, observations, motion):
     content.extend({'type':'image_url', 'image_url':{'url':inline('image/jpeg', data)}} for _, data in observations)
     cfg = platforms.route('vision')
     ident = cfg['model'] if cfg else vision.model()
-    body = {'model':ident, 'messages':[{'role':'system','content':ANALYSIS+' 只输出 JSON。'},
+    instruction = ('新台词使用'+quality.LANGUAGES[language]+'。' if language else '新台词沿用原声语言。')
+    body = {'model':ident, 'messages':[{'role':'system','content':ANALYSIS+instruction+'保留已核实的单位、数值和否定词。只输出 JSON。'},
                                       {'role':'user','content':content}]}
     reply = (platforms.invoke(cfg,'chat/completions',body,role='vision') if cfg else
              vision.call('chat/completions',body,timeout=180))
@@ -118,7 +119,8 @@ def keyframe(references, prompt, *, ratio="9:16"):
     return raw, name
 
 
-def video_content(shot, approved_frame, actor, sound, scene_plate=None, motion=None, garment=None, changes=None, extras=None):
+def video_content(shot, approved_frame, actor, sound, scene_plate=None, motion=None, garment=None, changes=None, extras=None,
+                  language=None):
     voice = actor['voice_uri']
     if not voice and actor['voice']:
         mime = 'audio/wav' if actor['voice'][:4] == b'RIFF' else 'audio/mp3'
@@ -137,7 +139,8 @@ def video_content(shot, approved_frame, actor, sound, scene_plate=None, motion=N
         guide += f'参考图{len(images)}提供服装商品的款式、面料和色彩，同一件服装须在本镜中保持一致，覆盖文字中的原衣着。'
     override=video_edits.prompt(changes,images,{k:inline('image/jpeg',v) for k,v in (extras or {}).items()})
     spoken = ('以音频1为唯一音色参考，' if sound == 'actor' else '')
-    spoken += ('用自然普通话说：' + json.dumps(shot['dialogue'], ensure_ascii=False)
+    lang = quality.language(language, shot['dialogue'])
+    spoken += ('按原文用' + quality.LANGUAGES[lang] + '说：' + json.dumps(shot['dialogue'], ensure_ascii=False)
                if sound != 'silent' and shot['dialogue'] else '本镜无对白。')
     if motion:
         guide += '视频1仅参考动作、机位和节奏，人物身份取自选定形象。'

@@ -6,7 +6,7 @@ import json
 import re
 import zipfile
 
-from . import models, motion as measurement
+from . import media, models, motion as measurement
 
 TRACKER = ('https://github.com/nexu-io/openmotion/blob/05fc0d6b9bac7f1cefec5e481d399dd0a47fc834/'
            'skills/openmotion-recreate/scripts/measure_motion.py')
@@ -50,9 +50,10 @@ def build(row, data, materials):
             text.append('服装参考　'+garment+'（wardrobe/garment.jpg）')
         evidence = []
         output = data.get('output_motion') or []
-        at = 0
+        edges = media.timeline(s['seconds'] for s in shots)
         for i, shot in enumerate(shots):
-            end, prefix = round(at + shot['seconds'],2), f'shot-{i+1:02d}'
+            at, end = round(edges[i]/24, 3), round(edges[i+1]/24, 3)
+            prefix = f'shot-{i+1:02d}'
             heading = f'{i+1:02d}  {at}–{end}s  {shot["title"]}'
             source_range = f'原片 {shot["start"]:g}–{shot["end"]:g} 秒，取帧 {shot["at"]:g} 秒'
             text.extend(['', heading, source_range, models.visual_prompt(shot), '台词  ' + shot['dialogue']])
@@ -76,10 +77,10 @@ def build(row, data, materials):
                     motion.append('成片在该区间的动幅偏小，回看人物动作和机位。')
             motion.extend(['', ' · '.join(links)])
             design.extend(['', '## '+md(shot['title']), '', md(shot['scene']), '', md(shot['camera'])])
-            at = end
         add('分镜提示词.txt', 'documentation', '\n'.join(text))
         add('storyboard.json', 'material', json_bytes({'title': title, 'mode': row['mode'], 'actor': actor,
-                                                       'garment': garment, 'shots': shots}))
+                                                       'garment': garment, 'shots': shots, 'frame_edges': edges,
+                                                       'language': data.get('language')}))
         add('MOTION.md', 'motion', '\n'.join(motion)+'\n')
         add('DESIGN.md', 'design', '\n'.join(design)+'\n')
         add('motion-evidence.json', 'evidence', json_bytes({'method': TRACKER, 'scope': 'whole-frame feature travel',

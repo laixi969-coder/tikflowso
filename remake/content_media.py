@@ -202,9 +202,11 @@ def analyse(raw):
 
 
 def still(folder, refs, spec):
+    language = {"zh-CN": "简体中文", "en-US": "美式英语"}.get(spec.get("language"))
     prompt = (
         "制作一张原创商品场景图。图1为商品实物，严格保持颜色、材质、结构、数量、Logo、包装原文与比例。"
         "不添加臆测的功效或文字。不要沿用拍法图中的身份、第三方品牌。"
+        + (f"如明确要求添加文案，使用{language}，不翻译实物上的字样。" if language else "")
         + "".join(f"图{i}只作{role}参考。" for i, role in enumerate(spec["roles"][1:], 2))
         + "\n用户确认的场景与锁定项："
         + spec["prompt"]
@@ -290,20 +292,27 @@ def assemble(folder, blobs, spec, original=None):
         src.write_bytes(raw)
         total = probe(src, "mov")["seconds"]
         index = spec["index"]
-        start = sum(s["seconds"] for s in shots[:index]) if index >= 0 else total
-        span = shots[index]["seconds"] if index >= 0 else None
+        edges = media.timeline(s["seconds"] for s in shots)
+        start = edges[index] / 24 if index >= 0 else total
+        span = (edges[index+1]-edges[index]) / 24 if index >= 0 else None
         if start > 0:
             clips.append((src, 0, start))
+    lengths = []
     for i, (blob, mime) in enumerate(blobs):
         src = folder / f"asset{i}"
         src.write_bytes(blob)
-        length = span if original and span else spec["seconds"]
         if mime.startswith("video"):
             actual = probe(src, "mov")["seconds"]
             if original and span and actual + 1 / 48 < span:
                 raise ValueError("片段短于目标镜头，请调整分镜时长或改为追加")
-            length = span if original and span else actual
+            lengths.append(span if original and span else actual)
         else:
+            lengths.append(span if original and span else spec["seconds"])
+    edges = media.timeline(lengths)
+    for i, (_, mime) in enumerate(blobs):
+        src = folder / f"asset{i}"
+        length = (edges[i+1]-edges[i]) / 24
+        if not mime.startswith("video"):
             movie = folder / f"image{i}.mp4"
             media.ff(
                 "-loop",
@@ -316,8 +325,8 @@ def assemble(folder, blobs, spec, original=None):
                 src,
                 "-vf",
                 media.VERTICAL,
-                "-t",
-                str(length),
+                "-frames:v",
+                str(edges[i+1]-edges[i]),
                 "-an",
                 *media.ENCODE,
                 movie,
@@ -333,7 +342,7 @@ def assemble(folder, blobs, spec, original=None):
                 "-ss",
                 str(offset),
                 "-t",
-                str(round(length, 4)),
+                str(length),
                 "-protocol_whitelist",
                 "file",
                 "-f",
@@ -360,4 +369,7 @@ def assemble(folder, blobs, spec, original=None):
         "+faststart",
         out,
     )
-    return media.bounded_file(out, 40 * 1024 * 1024), "video/mp4", probe(out, "mov")
+    info = probe(out, "mov")
+    if abs(info["seconds"] - sum(length for _, _, length in clips)) > 1/24:
+        raise ValueError("合成片段与目标时间轴不符，请核对片段时长")
+    return media.bounded_file(out, 40 * 1024 * 1024), "video/mp4", info

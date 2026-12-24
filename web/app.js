@@ -1,9 +1,10 @@
 import { welcome, boardStart, guideDone } from "./welcome.js";
 import { translateText } from "./text-translation.js";
-import { decisionForm, submitDecision, changeSummary, restoreDraft, rememberDraft, checkDraftScope } from "./research-decisions.js";
+import { decisionForm, submitDecision, changeSummary, restoreDraft, rememberDraft, checkDraftScope, readReferences } from "./research-decisions.js";
 import { renderTools } from "./tools.js";
+import { bindComparison } from "./product-comparison.js";
 import { askOnBoard, boardAssistant } from "./board-chat.js";
-import { downloadMarketReport } from "./resource-center.js";
+import { downloadMarketReport, marketCheckLines } from "./resource-center.js";
 import { localeTag, displayDate, localMessage } from "./locale.js";
 import { adaptIdea, conditionLabels, referenceDraft, renderReferences } from "./filming.js";
 
@@ -504,7 +505,9 @@ function recordList(rows, currency, kind) {
           esc(r.name) +
           "</b><small>" +
           esc(r.subtitle || r.id) +
-          '</small></span></a>'+translateName(r)+'</td><td><span class="category-chip">' +
+          '</small></span></a>'+translateName(r)+
+          (current.view==="products" && rows.length>1 ? '<label class="compare-product"><input type="checkbox" data-compare-product value="'+esc(r.id)+'" aria-label="'+esc((localeTag()==="en-US"?"Compare ":"对比 ")+r.name+" · "+r.id)+'">'+(localeTag()==="en-US"?"Compare":"对比")+'</label>':'')+
+          '</td><td><span class="category-chip">' +
           esc(r.category || "—") +
           '</span></td><td class="num"><b>' +
           metricMoney(r, "gmv", currency) +
@@ -645,7 +648,7 @@ function categoryPanel(items) {
     "</section>"
   );
 }
-function kpi(metrics, changes, currency) {
+function kpi(metrics, changes, currency, incomplete) {
   const keys = [
     ["gmv", "成交总额", "GMV", "money"],
     ["sales", "商品销量", "件", "cart"],
@@ -667,7 +670,9 @@ function kpi(metrics, changes, currency) {
           (k === "gmv" ? metricMoney(metrics,k,currency) : compact(metrics[k], 2)) +
           '</div><div class="kpi-comparison">' +
           delta(changes?.[k]) +
-          "<span>较上一周期</span></div></div>",
+          "<span>" + (incomplete && ["gmv","sales"].includes(k) ?
+            (localeTag()==="en-US" ? "Change in recorded data" : k==="gmv" ? "已入库金额变化" : "已入库销量变化") :
+            localMessage("较上一周期")) + "</span></div></div>",
       )
       .join("") +
     "</div>"
@@ -777,7 +782,8 @@ function overview(data) {
   if (data.category) categories[data.category] = data.category;
   return boardStart(data,{boardLink,esc})+boardDiscovery()+
     '<div class="panel-head board-category"><h2 data-ui-label>品类看板</h2>'+optionField("品类","category",categories,data.category)+'<button class="btn" data-market-report>下载市场报告</button></div>'+
-    kpi(data.metrics, data.changes, data.currency)+
+    kpi(data.metrics, data.changes, data.currency, Object.values(data.market_checks||{}).some(r=>r.exceptions.length))+
+    '<div class="market-checks" data-market-checks>'+marketCheckLines(data).map(line=>'<div>'+esc(line)+'</div>').join("")+'</div>'+
     '<dl class="board-activity">'+[["有销量商品",number(data.activity.active_products)],["有销量店铺",number(data.activity.active_shops)],
       ["成交均价",metricMoney(data.activity,"avg_price",data.currency,false)]].map(([label,value])=>'<div><dt data-ui-label>'+label+'</dt><dd>'+value+'</dd></div>').join("")+'</dl>'+
     '<div class="dashboard-charts">'+chartPanel(data.trend,data.currency,data.category || "市场成交走势")+
@@ -934,6 +940,10 @@ function library(view, data, p, presets) {
     ) +
     "</div>" + rankingTabs +
     productReconciliation(data.reconciliation) + researchFilters(view,data,p,presets) +
+    (view==="products" && data.items.length>1 ?
+      '<div class="compare-products"><button class="btn" data-compare-products disabled></button><small>'+
+      (localeTag()==="en-US"?"Select 2–3 products on this page. Each uses one detail view.":"在本页勾选 2–3 款商品。每款计 1 次详情浏览。")+
+      '</small><span role="status" data-compare-status></span></div><div data-comparison></div>':'')+
     (p.segment === "breakout"
       ? '<p class="rule-note">黑马达人要求两期快照完整，本期销量至少 20 件，前期有成交，成交额环比增长至少 15%，期末粉丝少于 20 万。<small> v1</small></p>'
       : p.segment==="promoted"?'<p class="rule-note">热推使用来源在窗口末次快照中提供的推广标记，按所选指标排序。</p>':"") +
@@ -1064,7 +1074,7 @@ function detailContent(data) {
     icon("favorites", 15) +
     "加入收藏</button>" +
     (r.kind === "products" ? '<a class="btn" data-create-content href="' + esc(href("creative", {
-      tool:"content", source:data.source, market:data.market, days:data.days, date:data.date, product_id:r.id
+      tool:"content", source:data.source, market:data.market, days:data.days, date:data.date, product_id:r.id, ...data.decisionContext
     })) + '">制作商品素材</a>' : '') +
     (r.kind === "products" ? '<a class="btn" data-product-inspiration href="' + esc(href("inspiration", {
       source:data.source, market:data.market, days:data.days, date:data.date, product_id:r.id
@@ -1232,7 +1242,28 @@ function reviewLabel(row,index) {
   const review=row.review_sentiment?.reviews[index];
   if (!review) return "";
   const names={positive:"正向",negative:"负向",mixed:"褒贬并存",unknown:"未识别倾向"};
-  return '<small>'+esc(localMessage(names[review.label]))+(review.signals.length?' · '+esc(review.signals.join("、")):'')+'</small>';
+  return '<small>'+esc(localMessage(names[review.label]))+(review.signals.length?' · '+esc(review.signals.join("、")):'')+
+    ' · '+esc(row.review_samples?.[index]?.[localeTag()==="en-US"?"en":"zh"])+'</small>';
+}
+function productReviews(row,reviews) {
+  const t=(zh,en)=>localeTag()==="en-US"?en:zh;
+  const samples = row.review_samples ?? reviews.map((_,i)=>({index:i+1}));
+  const review = (index,position)=>{
+    const r=reviews[index-1];
+    return '<article class="review"><small data-source-text>'+esc(row.id+' · '+row.updated_at+' #'+index)+' · '+
+      esc(r.date||t("评价日期未知","Review date unknown"))+(r.rating==null?"":" · "+number(r.rating)+" / 5")+
+      '</small><p data-source-text>'+esc(r.text)+'</p>'+(position==null?"":reviewLabel(row,position))+'</article>';
+  };
+  const section=unknown=>{
+    const entries=samples.map(({index},position)=>Boolean(reviews[index-1].date)!==unknown?review(index,position):"").filter(Boolean);
+    const caption=unknown?t("日期未知，无法确定发生时间","Undated, timing unverified"):t("窗口内","In period");
+    return '<h3>'+caption+' · '+entries.length+'</h3>'+entries.join("");
+  };
+  return '<p class="muted">'+t("中英词典与否定规则","Chinese/English lexicon and negation rules")+' · '+samples.length+
+    t(" 条样本，按文本去重，含日期未知样本。核对原话后再判断。"," unique texts including undated samples. Check the wording before drawing conclusions.")+'</p>'+
+    '<p>'+Object.entries(row.review_sentiment?.counts||{}).map(([key,n])=>esc(localMessage(({positive:'正向',negative:'负向',mixed:'褒贬并存',unknown:'未识别倾向'})[key]))+' '+number(n)).join(' · ')+'</p>'+
+    section(false)+section(true)+'<details><summary>'+t("查看原始快照，含重复及窗口外评价","All snapshot reviews, including duplicates and out-of-period texts")+
+    ' · '+reviews.length+'</summary>'+reviews.map((_,i)=>review(i+1)).join("")+'</details>';
 }
 function profileDetails(row) {
   const p = row.profile || {},
@@ -1265,23 +1296,7 @@ function profileDetails(row) {
       "达人里程碑",
       facts(p.milestones.map((m) => [m.date, m.label])),
     );
-  if (p.reviews?.length)
-    html += section(
-      "商品评价",
-      '<p data-ui-label class="muted">中英词典与否定规则 · '+p.reviews.length+' 条样本</p>'+
-      '<p>'+Object.entries(row.review_sentiment?.counts||{}).map(([key,n])=>esc(localMessage(({positive:'正向',negative:'负向',mixed:'褒贬并存',unknown:'未识别倾向'})[key]))+' '+number(n)).join(' · ')+'</p>'+p.reviews
-        .map(
-          (r,i) =>
-            '<article class="review"><small>' +
-            esc(r.date) +
-            " · " +
-            number(r.rating) +
-            " / 5</small><p>" +
-            esc(r.text) +
-            "</p>"+reviewLabel(row,i)+"</article>",
-        )
-        .join(""),
-    );
+  if (p.reviews?.length) html += section("商品评价",productReviews(row,p.reviews));
   if (Object.keys(traffic).length)
     html += section(
       "直播流量",
@@ -1585,7 +1600,7 @@ async function searched(p) {
   const groups = p.kind && kinds[p.kind] ? [p.kind] : Object.keys(kinds);
   const data = await Promise.all(
     groups.map((kind) =>
-      api("rankings", { ...scopeParams(), kind, q: p.q, match: p.match||"broad", limit: 5 }),
+      api("rankings", { ...scopeParams(), kind, q: p.q, match: p.match||"broad", limit: 5, intent:"lookup" }),
     ),
   );
   let any = false;
@@ -1744,6 +1759,7 @@ async function render() {
         ...scopeParams(),
         ...rankingRanges(view,p),
         kind: view,
+        intent: view==="products" ? "selection" : undefined,
         entry:p.entry,
         q: p.q,
         match: p.match||"broad",
@@ -1757,12 +1773,13 @@ async function render() {
       html = library(view, data, p, presets.items);
     } else if (view === "detail") {
       if (p.kind==="products" && p.from==="products") {
-        const candidates = await api("rankings", {...scopeParams(), ...productFilters(p), kind:"products", candidates:1, limit:10});
+        const candidates = await api("rankings", {...scopeParams(), ...productFilters(p), kind:"products", candidates:1, intent:"selection", limit:10});
         if (id !== renderId) return;
         data = await api("detail", {...scopeParams(),date:candidates.date,kind:"products",id:p.id,entry:p.entry});
         data.candidates=candidates;
       } else data = await api("detail", { ...scopeParams(), kind: p.kind, id: p.id });
       if (id !== renderId) return;
+      if (p.decision_id && p.decision_version) data.decisionContext={decision_id:p.decision_id,decision_version:p.decision_version};
       restoreDraft(data);
       if (data.decision_evidence) guideDone("guide",true);
       html = details(data);
@@ -1773,6 +1790,7 @@ async function render() {
     } else html = await trendView(view, p);
     if (id !== renderId) return;
     content.innerHTML = html;
+    if (view==="products") bindComparison(content,data,api,esc,meta.draft_scope);
     if (data?.decision_evidence) {
       const title=mount.querySelector(".page-heading h1");
       title.setAttribute("data-source-text","");
@@ -1967,8 +1985,9 @@ $("#app").addEventListener("change", (e) => {
   }
 });
 $("#app").addEventListener("input", (e) => {
-  if (e.target.form?.id === "research-decision" && e.target.name==="reason" && cachedPage) {
-    cachedPage.decisionDraft = e.target.value;
+  if (e.target.form?.id === "research-decision" && ["reason","reference"].includes(e.target.name) && cachedPage) {
+    cachedPage.decisionDraft = e.target.form.elements.reason.value;
+    cachedPage.selectedReferences = readReferences(e.target.form,cachedPage);
     cachedPage.decisionSaved = false;
     rememberDraft(cachedPage);
     e.target.form.querySelector("output").textContent = "";

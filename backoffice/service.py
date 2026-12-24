@@ -20,7 +20,8 @@ GET={"me","admin/access","admin/dashboard","admin/customers","admin/profit","adm
      "admin/monitor-capacity","admin/support","admin/weekly","admin/sample/en","admin/sample/zh","admin/sample/empty",
      "admin/sample/video","admin/settings","admin/jobs"}
 POST={"login","logout","admin-handoff","admin/claim","admin/profit-entry","admin/profit-sync","admin/customer-followup",
-      "admin/platforms","admin/retry","admin/monitor-capacity","admin/support","admin/provider","admin/prompt","admin/jobs"}
+      "admin/platforms","admin/retry","admin/monitor-capacity","admin/support","admin/provider","admin/prompt","admin/jobs",
+      "admin/trials"}
 
 
 class OperationsServer(ThreadingHTTPServer):

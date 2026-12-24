@@ -85,7 +85,7 @@ export async function renderAdmin(root, initialTab='dashboard'){
     }else if(tab==='customers'||tab==='profit')view='<div data-customer-operations></div>';
     else if(tab==='providers')view=providers();
     else if(tab==='prompts')view=prompts();
-    else if(tab==='weekly')view=weeklyReport();
+    else if(tab==='weekly')view=weeklyReport()+trialPanel();
     else if(tab==='operations')view=operationsView();
     else view='<section class="panel ca-editor"><h2>运行记录</h2><div data-jobs></div></section>';
     root.innerHTML=nav+'<output class="ca-message" data-message role="status">'+e(message)+'</output>'+view;
@@ -100,6 +100,50 @@ export async function renderAdmin(root, initialTab='dashboard'){
       section('账单事件',ops.billing)+ops.billing.filter(x=>x.state==='failed').map(x=>retry('billing',x.event)).join('')+
       section('通知失败',ops.notifications)+ops.notifications.filter(x=>x.status==='failed').map(x=>retry('notification',x.aid,x.channel)).join('')+section('失败导出',ops.failed_exports)+ops.failed_exports.map(x=>retry('export',x.job)).join('')+section('最近访问',ops.audit)+'</section>';
   }
+  function trialPanel(){
+    if(!weekly.trials)return '';
+    const tasks={leader:'找出榜首并解释变化',risk:'识别缺交或成本风险'};
+    const rows=weekly.trials.map(r=>'<tr>'+[tasks[r.task],r.group,
+      r.passed+' / '+r.participants+' · '+Math.round(10000*r.passed/r.participants)/100+'%',
+      r.failed,r.timeouts,r.abandoned,r.prompted].map(v=>'<td>'+e(v)+'</td>').join('')+'</tr>').join('');
+    const maxDate=[weekly.end,new Date().toISOString().slice(0,10)].sort()[0];
+    return '<section class="panel ca-editor" data-trial-panel><h2>真人试用 · 五分钟独立判断</h2>'+
+      '<p>从首次打开商品榜开始计时。300 秒内独立选对商品或识别风险，解释量价及关键依据，交付可复核的判断或文件，才算通过。主持人提示过、超时、放弃均保留在分母。每项任务、每组分别统计。</p>'+
+      (rows?'<div class="table-wrap"><table class="records" data-weekly-trials><thead><tr>'+
+        ['任务','测试组','独立通过 / 参加人数','时限内未通过','超时','放弃','其中曾提示'].map(v=>'<th>'+v+'</th>').join('')+
+        '</tr></thead><tbody>'+rows+'</tbody></table></div>':'<p>本期尚无真人试用记录。</p>')+
+      (maxDate<weekly.start?'':'<details><summary>录入匿名试用结果</summary>'+
+      '<p>仅限主持人填写。每周每项任务、每个测试组内，给每位参与者分配一个独立编号。不要填写账户或客户信息。</p>'+
+      '<form data-trial><div class="tf-inline"><label>试用日期（UTC）<input name="date" type="date" required min="'+e(weekly.start)+'" max="'+e(maxDate)+'" value="'+e(maxDate)+'"></label>'+
+      '<label>任务<select name="trial_task">'+Object.entries(tasks).map(([k,v])=>'<option value="'+k+'">'+v+'</option>').join('')+'</select></label>'+
+      '<label>测试组<select name="group"><option>A</option><option>B</option></select></label>'+
+      '<label>匿名编号<input required type="number" name="participant" min="1" max="9999"></label>'+
+      '<label>实际耗时（秒）<input required type="number" name="seconds" min="0" max="86400"></label>'+
+      '<label>结束状态<select required name="outcome"><option value="">请选择</option><option value="finished">完成核对</option>'+
+      '<option value="timeout">超时停止</option><option value="abandoned">放弃</option></select></label></div>'+
+      [['identified','选对商品或识别出任务风险'],['explained','解释量价和判断依据'],['delivered','交付可复核的结果'],['prompted','主持人给过提示']].map(([k,v])=>
+        '<label class="ca-check"><input type="checkbox" name="'+k+'">'+v+'</label>').join('')+
+      '<button class="btn primary">记录本次试用</button><output role="status"></output></form></details>')+'</section>';
+  }
+  async function recordTrial(f){
+    const values=Object.fromEntries(new FormData(f)),out=f.querySelector('output');
+    const {date,trial_task:task,group,participant,seconds,outcome}=values;
+    const result={date,task,group,participant:Number(participant),seconds:Number(seconds),outcome};
+    for(const key of ['identified','explained','delivered','prompted'])result[key]=!!values[key];
+    out.textContent='正在保存…';
+    try{
+      const reply=await api('trials',result);
+      const report=await api('weekly?'+new URLSearchParams({date:weekly.end}));
+      if(!f.isConnected)return;
+      weekly=report;
+      root.querySelector('[data-trial-panel]').outerHTML=trialPanel();
+      const next=root.querySelector('[data-trial]');
+      next.closest('details').open=true;
+      for(const key of ['trial_task','group','date'])next.elements[key].value=values[key];
+      next.querySelector('output').textContent=reply.recorded?'已记录本次试用。':'本次试用已记录，未重复计入。';
+      next.elements.participant.focus();
+    }catch(err){out.textContent=err.message;}
+  }
   function weeklyReport(){
     const pct=value=>value==null?'—':value+'%';
     const rate=(n,d)=>d?`${n} / ${d} · ${pct(Math.round(10000*n/d)/100)}`:'—';
@@ -113,9 +157,9 @@ export async function renderAdmin(root, initialTab='dashboard'){
         [key==='entries'?'入口':'数据来源',...labels].map(v=>'<th>'+e(v)+'</th>').join('')+'</tr></thead><tbody>'+rows+'</tbody></table></div>';
     };
     return '<section class="panel ca-editor"><h2>研究周报</h2><form data-weekly><label>统计截止日（UTC）<input required name="date" type="date" value="'+e(weekly.end)+'"></label><button class="btn">查看周报</button></form><p>'+e(weekly.start)+' — '+e(weekly.end)+'</p>'+
-      '<div class="table-wrap"><table class="records" data-weekly-research><thead><tr>'+['数据来源','活跃工作区','首次完成选品','首次完成占比','跨日复访','跨日复访占比','首次打开商品榜','五分钟内完成','五分钟完成率'].map(v=>'<th>'+e(v)+'</th>').join('')+'</tr></thead><tbody>'+
-      weekly.items.map(r=>'<tr data-cohort="'+r.cohort+'"><td data-ui-label>'+(r.cohort==='demo'?'演示数据':'导入数据')+'</td>'+[r.active,r.first_completed,pct(r.first_completed_pct),r.repeat_days,pct(r.repeat_pct),r.first_starts,r.within_300s,pct(r.within_300s_pct)].map(v=>'<td>'+e(v)+'</td>').join('')+'</tr>').join('')+
-      '</tbody></table></div><p>活跃指查看过商品榜或详情，或在当天完成选品。完成选品指同一研究窗口查榜和详情后，收藏商品、保存判断或导出榜单。跨日复访按本周至少两个研究日统计。</p><p>五分钟完成率以本周首次打开该类来源商品榜的工作区为分母，包含未完成者。自首次入榜计满 300 秒，跨 UTC 截止日的完成仍计入首访周。</p>'+
+      '<div class="table-wrap"><table class="records" data-weekly-research><thead><tr>'+['数据来源','活跃工作区','首次完成选品','首次完成占比','跨日复访','跨日复访占比','首次入榜为空','首次打开商品榜','五分钟内完成','五分钟完成率'].map(v=>'<th>'+e(v)+'</th>').join('')+'</tr></thead><tbody>'+
+      weekly.items.map(r=>'<tr data-cohort="'+r.cohort+'"><td data-ui-label>'+(r.cohort==='demo'?'演示数据':'导入数据')+'</td>'+[r.active,r.first_completed,pct(r.first_completed_pct),r.repeat_days,pct(r.repeat_pct),r.first_empty??'—',r.first_starts,r.within_300s,pct(r.within_300s_pct)].map(v=>'<td>'+e(v)+'</td>').join('')+'</tr>').join('')+
+      '</tbody></table></div><p>活跃指查看过商品榜或详情，或在当天完成选品。完成选品指同一研究窗口查榜和详情后，收藏商品、保存判断或导出榜单。跨日复访按本周至少两个研究日统计。</p><p>五分钟完成率以本周首次打开该类来源商品榜的工作区为分母，包含空榜和未完成者。查找监控对象和全局搜索不计入榜。自首次入榜计满 300 秒，跨 UTC 截止日的完成仍计入首访周。</p>'+
       '<h2>官网首次体验</h2>'+summary('entries',['访客','切榜后做判断','直接做判断','进入工作台'],
         r=>[r.visitors,rate(r.switched,r.visitors),rate(r.direct,r.visitors),rate(r.board,r.visitors)])+
       '<p>按访客身份首次打开演示的入口分组。只记同一会话首次进入的页面。演示切榜不会计为打开商品榜。</p>'+
@@ -126,6 +170,9 @@ export async function renderAdmin(root, initialTab='dashboard'){
         r=>[rate(r.resumed,r.guests),r.previews,rate(r.submitted,r.previews),rate(r.approved,r.submitted),
           rate(r.exported,r.approved),r.upgraded==null?'—':rate(r.upgraded,r.previews)])+
       '<p>访客按会话去重，登录后须重开同一商品和研究范围。登录后按工作区去重，跟踪本周同款任务及导出，按当前审核状态统计。升级按预览后经订阅服务确认的权益提升统计，可含试用，不代表实收或归因。支付未配置时留空。</p>'+
+      '<h2>脚本和交付质量</h2>'+summary('quality',['首稿可拍 / 已评估','24 小时内合格下载 / 已满 24 小时','已审核且下载','每份合格交付成本 · USD','错款或规格不符','无法核验','标记采用'],
+        r=>[rate(r.shootable,r.graded),rate(r.delivered,r.mature),r.qualified??0,usd(r.delivery_cost),r.mismatch??0,r.unverified??0,r.adopted??0])+
+      '<p>首稿按首次打分周计，每条脚本只算一次。场景图、微动按提交周统计，24 小时合格下载率保留失败与放弃。交付成本分摊到当前审核通过且已下载的不同版本，账单不全时留空。最后三列按质检发生周分别统计去重素材，同一版本可同时计入多列。</p>'+
       '<h2>商品素材成本 · USD</h2>'+summary('production',['任务','当前通过或采用','已导出','已计量费用','待结或未知任务','每件通过素材成本'],
         r=>[r.jobs,r.approved,r.exported,usd(r.charged_micros),r.unsettled,usd(r.unit_micros)])+
       '<p>按场景图和微动提交周统计，取消除外。已计量费用包含失败与重试，按当前通过件数分摊。存在个人平台、在途、未计量任务或无通过件时，单件成本留空。审核、导出和结算进度会更新过往周报。</p></section>';
@@ -224,6 +271,7 @@ export async function renderAdmin(root, initialTab='dashboard'){
   root.onsubmit=ev=>{
     ev.preventDefault();const f=ev.target;
     perform(async()=>{
+      if(f.hasAttribute('data-trial'))return recordTrial(f);
       if(f.hasAttribute('data-weekly')){
         weekly=await api('weekly?'+new URLSearchParams({date:f.elements.date.value}));draw();return;
       }else if(f.hasAttribute('data-config')){

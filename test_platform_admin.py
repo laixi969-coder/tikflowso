@@ -11,6 +11,7 @@ from datetime import date
 from unittest.mock import patch
 
 import account_security
+import analytics
 import control_settings
 import admin_dashboard
 import customer_operations
@@ -247,6 +248,7 @@ class PlatformAdministrationTests(unittest.TestCase):
         self.assertEqual(vision.model(),"ep-private")
 
     def test_each_text_tool_uses_its_own_saved_instruction(self):
+        analytics.init(self.db)
         tasks=("agent","ideas","promotion","title","product_title","outreach","extract")
         with patch.dict(os.environ,{"TIKFLOWSO_MODEL":"fixture-text"}), patch.object(studio,"model_configured",return_value=True), \
              patch.object(studio,"research",return_value=("查询记录",[])), \

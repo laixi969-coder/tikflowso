@@ -114,10 +114,30 @@ async function verify(base, page) {
     await page.locator('[data-act=save]').click();
     await page.locator('dialog.ct-modal').waitFor({ state: 'detached' });
     await click('inspect');
-    await page.locator('dialog.ct-modal [type=checkbox]').check();
+    await page.locator('dialog.ct-modal [data-reason]').selectOption('unverified');
+    await click('rejected');
+    await page.locator('dialog.ct-modal').waitFor({ state: 'detached' });
+    await click('inspect');
+    await page.locator('[data-reviews] summary').click();
+    await page.locator('[data-reviews] p').filter({hasText:'无法核验'}).waitFor();
+    for (const check of await page.locator('dialog.ct-modal [data-check]').all()) await check.check();
     await click('approved');
     await page.locator('dialog.ct-modal').waitFor({ state: 'detached' });
     await click('tab-gallery');
+    await field('publicTitle').fill('黑色外套');
+    await field('body').fill('侧面细节');
+    async function review() {
+      await field('checkCopy').check();
+      await field('checkOrder').check();
+      await click('review-delivery');
+      await page.getByText('已确认当前版本').waitFor();
+    }
+    await review();
+    await field('tags').fill('#外套');
+    assert.equal(await field('checkCopy').isChecked(), false);
+    await click('export');
+    await page.getByText('请先确认当前版本的交付文案及顺序').waitFor();
+    await review();
     const dl = page.waitForEvent('download');
     await click('export');
     assert.equal((await dl).suggestedFilename(), 'tikflowso-content.zip');
@@ -169,6 +189,7 @@ async function main() {
     const page = await browser.newPage({ locale: 'zh-CN' });
     page.setDefaultTimeout(10000);
     await verify(base, page);
+    await require('./remake_acceptance.cjs')(base, page);
   } finally {
     try {
       await browser?.close();

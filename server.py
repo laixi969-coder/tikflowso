@@ -53,6 +53,7 @@ import platform_admin
 import control_settings
 from remake import content as content_studio, content_jobs, platforms, routes as remake_routes, store as remake_store, works as remake_works
 import research_usage
+import research_trials
 import source_reconciliation
 import research_decisions
 import support_cases
@@ -85,6 +86,7 @@ def initialize():
         feeds.schema(db)
         operations.init(db)
         research_usage.init(db)
+        research_trials.init(db)
         research_decisions.init(db)
         ws.init(db)
         # The exclusive server lock guarantees that these attempts have no surviving worker.
@@ -114,6 +116,33 @@ def research_output_key(user,path,data):
     # Bind the opaque retry key to the same actor, workspace and brief without storing its text.
     brief = {k:v for k,v in data.items() if k not in ("chat","task_key")}
     return ws.digest(json.dumps([user["id"],ws.workspace(user),path,key,brief],sort_keys=True))
+
+
+def validate_content_links(db,user,path,data):
+    """Bind shared production to an authorized immutable revision, without copying a private chat."""
+    if path == "quotes":
+        records = data.get("items")
+        if not isinstance(records,list) or len(records)>40:
+            raise ValueError("请核对制作清单")
+    elif path in ("assets","frames","drafts"):
+        records = [data.get("data") if path=="drafts" else data]
+    else:
+        return
+    for record in records:
+        if not isinstance(record,dict):
+            raise ValueError("请核对研究来源")
+        linked = any(k in record for k in ("script_chat","script_turn","script_revision"))
+        if not linked and "decision_id" not in record and "decision_version" not in record:
+            continue
+        scope = {k:record.get(k) for k in ("source","market","date","days")}
+        product = record.get("product")
+        decision = assistant_chats.validate_decision(db,user,record,scope,product)
+        if linked:
+            params = {k:record.get("script_"+k) for k in ("chat","turn","revision")}
+            saved = assistant_chats.draft(db,user,params)
+            if (saved["scope"]!=scope or saved["product_id"]!=product or
+                    saved.get("decision_id")!=decision.get("decision_id") or saved["locale"]!=record.get("language")):
+                raise ws.RequestError(409,"稿件与商品、研究窗口、判断或目标语言不符")
 
 
 def body_json(raw, *, precise=False):
@@ -372,7 +401,13 @@ class Handler(BaseHTTPRequestHandler):
                         return self.reply(200,support_cases.handle(db,user,data if self.command=="POST" else params,
                             operator=True,write=self.command=="POST"))
                     if self.command=="GET" and action=="weekly":
-                        return self.reply(200,research_usage.weekly(db,params.get("date"),billing_enabled=billing.status(db,user)["configured"]))
+                        report=research_usage.weekly(db,params.get("date"),billing_enabled=billing.status(db,user)["configured"])
+                        report["trials"]=research_trials.weekly(db,report["start"],report["end"])
+                        return self.reply(200,report)
+                    if self.command=="POST" and action=="trials":
+                        result=research_trials.record(db,data)
+                        db.commit()
+                        return self.reply(200,result)
                     samples={"sample/en":"en.png","sample/zh":"zh.png","sample/empty":"empty.png","sample/video":"two-shots.mp4"}
                     if self.command=="GET" and action in samples:
                         file=platform_admin.SAMPLES/samples[action]
@@ -394,7 +429,10 @@ class Handler(BaseHTTPRequestHandler):
                     stack.enter_context(platforms.scope(db,user["id"]))
                 if path==content_studio.ROOT or path.startswith(content_studio.ROOT+"/"):
                     with remake_store.using(connect):
-                        return content_studio.handle(self,db,user,path,params,body_json(raw) if raw else {},connect)
+                        request = body_json(raw) if raw else {}
+                        if self.command=="POST":
+                            validate_content_links(db,user,path[len(content_studio.ROOT):].strip("/"),request)
+                        return content_studio.handle(self,db,user,path,params,request,connect)
                 if path=="/api/remakes" or path.startswith("/api/remakes/"):
                     db.commit()
                     with remake_store.using(connect):
@@ -478,15 +516,21 @@ class Handler(BaseHTTPRequestHandler):
                         research_usage.visit(db,user["id"],self.draft_scope(user),params,destination)
                     if not v1 and (path=="/api/meta" or (path=="/api/detail" and "decision_evidence" in data)):
                         data["draft_scope"]=self.draft_scope(user)
-                    if not v1 and params.get("kind","products")=="products" and path in ("/api/detail","/api/rankings"):
+                    # Search, monitoring and guide lookups reuse rankings without opening a selection board.
+                    if not v1 and params.get("kind","products")=="products" and (
+                            path=="/api/detail" or (path=="/api/rankings" and params.get("intent")=="selection")):
                         db.commit()
-                        research_usage.record(db,ws.workspace(user),data,"detail" if path=="/api/detail" else "list",params.get("id",""))
+                        if path=="/api/detail":
+                            research_usage.record(db,ws.workspace(user),data,"detail",params.get("id",""))
+                        else:
+                            research_usage.record(db,ws.workspace(user),data,"list",empty=not data["total"])
                 else:
                     data=self.write(db,user,path,body_json(raw, precise=path=="/api/import"))
         self.reply(200,data)
 
     def read(self,db,user,path,params):
         if path=="/api/research-decisions":return research_decisions.read(db,user,params)
+        if path=="/api/research-publications":return research_decisions.publications(db,user,params)
         if path=="/api/monitor-capacity":return ws.monitor_capacity.history(db,user,params)
         if path=="/api/plans":return ws.LIMITS
         if path=="/api/product-brief":
@@ -515,6 +559,7 @@ class Handler(BaseHTTPRequestHandler):
             research_usage.visit(db,user["id"],self.draft_scope(user),params)
             return {"total":page["total"],"examples":examples}
         if path=="/api/assistant/skills":return studio.research_skills.catalog()
+        if path=="/api/assistant/draft":return assistant_chats.draft(db,user,params)
         if path=="/api/assistant/chats":return assistant_chats.history(db,user,params.get("chat"))
         if path=="/api/support": return support_cases.handle(db,user,params)
         if path=="/api/ranking-presets": return ws.ranking_presets(db,user,params)
@@ -538,6 +583,7 @@ class Handler(BaseHTTPRequestHandler):
             if path=="/api/detail" and data["item"]["kind"]=="products":
                 data["decision_evidence"]=research_decisions.evidence(db,data,data["item"]["id"],data["related"])
                 data["market_reconciliation"]=source_reconciliation.summary(db,data)
+                data["reference_options"]=research_decisions.references(db,data,data["item"]["id"])
             if path=="/api/overview" and (preview:=data.get("live_preview",{}).get("room")):
                 bounded = bool(preview["start_at"] and preview["end_at"])
                 if bounded or not preview["series"]:
@@ -600,16 +646,25 @@ class Handler(BaseHTTPRequestHandler):
                 "SELECT * FROM imports WHERE owner=? ORDER BY batch DESC LIMIT 25",(owner,))]}
         raise LookupError("接口不存在")
 
-    def generate_with_quota(self,db,user,operation,*,research_key=None):
-        period=ws.consume(db,user,"generation")
-        attempt = None
-        if research_key is not None:
-            db.execute("INSERT OR IGNORE INTO cost_outputs(id,kind,owner) VALUES(?,'research',?)", (research_key,ws.workspace(user)))
-            attempt = model_spend.begin_attempt(db,research_key,'answer')
-        db.commit()
-        with model_spend.scope(connect,ws.workspace(user),attempt) as spend:
+    def generate_with_quota(self,db,user,operation,*,research_key=None,after_input=False):
+        period = attempt = None
+        def admit():
+            nonlocal period, attempt
+            current=ws.consume(db,user,"generation")
+            if research_key is not None:
+                db.execute("INSERT OR IGNORE INTO cost_outputs(id,kind,owner) VALUES(?,'research',?)", (research_key,ws.workspace(user)))
+                attempt = model_spend.begin_attempt(db,research_key,'answer')
+            db.commit()
+            period = current
+            spend["attempt"] = attempt
+
+        with model_spend.scope(connect,ws.workspace(user)) as spend:
             try:
-                result = operation()
+                if after_input:
+                    result = operation(admit)
+                else:
+                    admit()
+                    result = operation()
                 if attempt is not None:
                     model_spend.finish_attempt(db,attempt,success=not result.get("cloud_failed"),
                                                delivered=result.get("model_answer",False))
@@ -618,13 +673,16 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:
                 db.rollback()
                 model_spend.finish_attempt(db,attempt,success=False)
-                if not spend["sent"]:
+                if period is not None and not spend["sent"]:
                     db.execute("UPDATE usage SET amount=max(amount-1,0) WHERE uid=? AND feature='generation' AND period=?",
                                (ws.workspace(user),period))
                 db.commit()
                 raise
 
     def write(self,db,user,path,data):
+        if path=="/api/research-publications":
+            return research_decisions.publications(db,user,data,write=True)
+        if path=="/api/assistant/draft":return assistant_chats.save_draft(db,user,data)
         if path=="/api/research-decisions":
             if "draft_scope" in data and data["draft_scope"]!=self.draft_scope(user):
                 raise ws.RequestError(403,"工作区已变更，请刷新商品详情")
@@ -726,15 +784,17 @@ class Handler(BaseHTTPRequestHandler):
         if path=="/api/assistant/ask":
             cloud = studio.model_configured()
             if cloud: ws.signed_in(user)
-            return self.generate_with_quota(db,user,lambda:assistant_chats.answer(db,user,data),
+            return self.generate_with_quota(db,user,lambda admit:assistant_chats.answer(db,user,data,admit=admit),after_input=True,
                                             research_key=research_output_key(user,path,data) if cloud else None)
         if path=="/api/generate":
+            data.pop("_cue_source",None)
             ws.check_source(db,user,str(data.get("source","demo")))
             # A remote inference may take seconds. Keep network I/O outside SQLite write locks.
             cloud = studio.model_configured()
             if cloud or (vision.configured() and data.get("tool")=="image_translate"): ws.signed_in(user)
             key = research_output_key(user,path,data) if cloud and data.get("tool")=="agent" else None
-            return self.generate_with_quota(db,user,lambda:studio.generate(db,data,owner=ws.workspace(user)),research_key=key)
+            return self.generate_with_quota(db,user,lambda admit=None:studio.generate(db,data,owner=ws.workspace(user),admit=admit),
+                                            research_key=key,after_input=data.get("tool")=="agent")
         if path=="/api/import":
             ws.admin(user)
             label=ws.ident(data.get("source"),32)

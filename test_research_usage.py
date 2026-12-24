@@ -74,6 +74,10 @@ class ResearchMidnightTests(unittest.TestCase):
                 db.execute("INSERT INTO cost_attempts VALUES(?,?,'still',0,?,NULL)",(i,key,"failed" if i==1 else "succeeded"))
                 db.execute("""INSERT INTO model_calls(owner,month,model,endpoint,charged,reserved,state,attempt_id)
                     VALUES(?,'2026-11','model','test',?,70,'metered',?)""",(owner,charge,i))
+            for i,reason in enumerate(("mismatch","unverified","mismatch",None)):
+                db.execute("""INSERT INTO content_reviews(id,asset,owner,actor,reviewed,action,reason,checks,note,digest)
+                          VALUES(?,'ok',1,1,?,?,?,'{}','','hash')""",(str(i),start+321+i,
+                          "rejected" if reason else "adopted",reason))
             def week(seconds):
                 with patch("research_usage.time.time",return_value=start+seconds):
                     return research_usage.weekly(db,"2026-11-16",billing_enabled=True)
@@ -89,9 +93,13 @@ class ResearchMidnightTests(unittest.TestCase):
             self.assertEqual(report["items"][1]["within_300s"],4)
             self.assertEqual(report["creation"][1],dict(cohort="imported",guests=0,resumed=0,previews=2,
                              submitted=1,approved=1,exported=1,upgraded=1))
+            reviewed=next(r for r in report["quality"] if r["cohort"]=="other")
+            self.assertEqual((reviewed["mismatch"],reviewed["unverified"],reviewed["adopted"]),(1,1,1))
             demo,imported=report["production"]
             self.assertIsNone(demo["unit_micros"])
-            self.assertEqual(imported,dict(cohort="imported",jobs=3,charged_micros=90,unsettled=0,approved=1,exported=1,unit_micros=90))
+            self.assertEqual(imported,dict(cohort="imported",jobs=3,charged_micros=90,unsettled=0,approved=1,exported=1,qualified=1,unit_micros=90))
+            quality=next(r for r in report["quality"] if r["cohort"]=="imported")
+            self.assertEqual((quality["mature"],quality["delivered"],quality["delivery_cost"]),(3,1,90))
             db.execute("UPDATE model_calls SET state='reserved' WHERE attempt_id=1")
             result=week(604800+301)["production"][1]
             self.assertEqual((result["charged_micros"],result["unsettled"],result["unit_micros"]),(80,1,None))

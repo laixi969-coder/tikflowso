@@ -226,7 +226,7 @@ class WorkflowTests(unittest.TestCase):
         batch = {"source":"sample","rows":[{**product,"date":"2025-08-01","gmv":12,"sales":2},product,video]}
         source = self.call(owner,"/api/import",batch)["source"]
         target = f"?source={source}&market=GB&date=2025-08-02&days=1"
-        self.call(owner,"/api/rankings"+target)
+        self.call(owner,"/api/rankings"+target+"&intent=selection")
         first = self.call(owner,"/api/detail"+target+"&id=001")
         detail = first["decision_evidence"]
         self.assertEqual(first["draft_scope"],self.call(owner,"/api/meta"+target)["draft_scope"])
@@ -321,6 +321,32 @@ class WorkflowTests(unittest.TestCase):
             after=research_usage.weekly(db,"2026-11-16")["items"][1]
             self.assertEqual((prior["first_starts"],prior["within_300s"],prior["first_completed"]),(1,1,0))
             self.assertEqual((after["first_starts"],after["within_300s"],after["first_completed"],after["active"]),(1,1,2,2))
+
+    def test_lookup_does_not_start_selection_clock_and_intentional_empty_board_does(self):
+        from datetime import datetime,timezone
+        start=int(datetime(2025,1,6,tzinfo=timezone.utc).timestamp())
+        query="?source=demo&market=US&days=7&date=2026-11-19&kind=products"
+        def request(client,at,path):
+            with patch("research_usage.time.time",return_value=start+at):
+                return self.call(client,"/api/"+path)
+        for lookup in (True,False):
+            client=self.client()
+            if lookup:
+                for params in ("&q=unknown&limit=25&intent=lookup", "&limit=5&q=unknown", "&limit=1"):
+                    request(client,0,"rankings"+query+params)
+            request(client,400,"rankings"+query+"&intent=selection")
+            detail=request(client,410,"detail"+query+"&id=p02")
+            with patch("research_usage.time.time",return_value=start+430):
+                self.call(client,"/api/research-decisions",{
+                    "source":"demo","market":"US","date":"2026-11-19","days":7,"product":"p02",
+                    "request_key":"test","reason":"Review price","version":detail["decision_evidence"]["version"]})
+        board=request(self.client(),100,"rankings"+query+"&q=unknown&intent=selection")
+        self.assertEqual(board["total"],0)
+        with closing(server.connect()) as db:
+            report=research_usage.weekly(db,"2025-01-06")
+            group=report["items"][0]
+            self.assertEqual((group["first_starts"],group["first_empty"],group["within_300s"]),(3,1,2))
+            self.assertEqual(report["outcomes"][0]["median_seconds"],30)
 
     def test_decision_evidence_at_cent_precision_and_earliest_date(self):
         owner=self.client()

@@ -1,5 +1,5 @@
 """Bounded, bilingual research recipes over the selected workspace's snapshots."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 from urllib.parse import urlencode
 
@@ -43,7 +43,7 @@ SKILLS = {
 }
 
 
-COMMENT_SKILLS = {"interest", "opportunity", "community", "video_script"}
+COMMENT_SKILLS = {"interest", "opportunity", "community", "video_script", "image_prompts"}
 DECISION_SKILLS = {"interest", "opportunity", "creator_fit", "trending", "shop_plan"}
 
 
@@ -54,6 +54,8 @@ class Analysis:
     draft: str = ""
     uses_comments: bool = False
     needs_input: bool = False
+    product_id: str = ""
+    cues: tuple = ()
 
 
 def catalog():
@@ -88,6 +90,51 @@ def feedback(db, scope, products, comments, t):
     return purchase.observations(rows), len(rows)
 
 
+def explicit_ids(brief):
+    # Numbered demo products and IDs explicitly marked by the caller. Never read a price as a SKU.
+    return {a or b for a,b in re.findall(r"(?<![a-z0-9_-])(p[0-9]+)(?![a-z0-9_-])"
+                          r"|(?:商品\s*id|产品\s*id|product\s+id|sku)(?:\s*[:：#=]\s*|\s+)([a-z0-9_-]+)",
+                          brief.casefold())}
+
+
+def mentioned_rows(rows, brief):
+    text = brief.casefold()
+    def named(label):
+        label = label.casefold()
+        if len(label) < 2 or label not in text:
+            return False
+        return not label.isascii() or bool(re.search(r"(?<![a-z0-9_-])"+re.escape(label)+r"(?![a-z0-9_-])",text))
+    explicit = explicit_ids(brief)
+    ids = [r for r in rows if named(r["id"]) or r["id"].casefold() in explicit]
+    return ids or [r for r in rows if named(r["name"])]
+
+
+def creator_candidates(db, scope, candidates, product):
+    # Link by the observed day, including creators recorded only on the product video.
+    rows = db.execute("""SELECT id FROM analytics_daily WHERE source=:source AND market=:market
+        AND kind='creators' AND date BETWEEN :start_date AND :date
+        GROUP BY id HAVING COUNT(views)=COUNT(*) AND SUM(views)>0""",scope)
+    measured = {row[0] for row in rows}
+    videos = {}
+    direct = set()
+    for kind,creator,ident,days in db.execute("""SELECT kind,creator_id,id,COUNT(DISTINCT date) FROM analytics_daily
+        WHERE source=:source AND market=:market AND date BETWEEN :start_date AND :date
+        AND creator_id!='' AND ((kind='videos' AND (:item='' OR product_id=:item))
+                            OR (kind='products' AND id=:item)) GROUP BY kind,creator_id,id ORDER BY 4 DESC,id""",dict(scope,item=product)):
+        if kind == "videos":
+            videos.setdefault(creator,[]).append((ident,days))
+        else:
+            direct.add(creator)
+    def reliable(r):
+        # Below 1,000 views the displayed per-thousand rate extrapolates from a smaller sample.
+        return r["covered_days"] == scope["days"] and r["views"] >= 1000 and r["id"] in videos
+    eligible = [r for r in candidates if r["id"] in measured
+                and (not product or r["id"] in direct or r["id"] in videos)]
+    eligible.sort(key=lambda r:(not reliable(r),r["id"] not in videos,
+                                -r["sales"]/r["views"],-r["views"],r["id"]))
+    return eligible[:3], videos, reliable
+
+
 def analyze(db, data, scope, english, *, require_product=False):
     t = lambda zh,en: en if english else zh
     key = data["skill"]
@@ -110,27 +157,30 @@ def analyze(db, data, scope, english, *, require_product=False):
     elif data["text"] not in (default_zh,default_en):
         # An edited brief may name several records. Match complete IDs/names;
         # ordinary words in the rest of the brief are not a search filter.
-        brief = data["text"].casefold()
-        def named(label):
-            label=label.casefold()
-            if len(label)<2 or label not in brief:
-                return False
-            if label.isascii():
-                return bool(re.search(r"(?<![a-z0-9_])"+re.escape(label)+r"(?![a-z0-9_])",brief))
-            return True
-        mentioned = [r for r in candidates if named(r["name"]) or named(r["id"])]
+        mentioned = mentioned_rows(candidates, data["text"])
         if mentioned or require_product:
             matches = mentioned
+    if kind=="products" and data["text"] not in (default_zh,default_en):
+        explicit = explicit_ids(data["text"])
+        unknown = explicit - {row["id"].casefold() for row in matches}
+        # An explicit comparison may name several IDs. A shared name cannot disambiguate them.
+        names = [row["name"].casefold() for row in matches if row["name"].casefold() in data["text"].casefold()]
+        if unknown or (not focus and not explicit and len(names)!=len(set(names))):
+            return Analysis(t("请核对当前窗口的唯一商品 ID。", "Confirm the unique product ID for this window."), [], needs_input=True)
     if require_product and len(matches) != 1:
         return Analysis(t("想了解哪款商品？请在问题中写出完整商品名或 ID。也可以在「评论反馈与购买兴趣」粘贴已授权的原话。销量无法解释个人选择。",
                           "Which product? Include its full name or ID, or paste authorized comments in Comment feedback and purchase interest. Sales alone cannot explain a choice."),
                         [], needs_input=True)
+    target = None
     if key == "creator_fit":
-        complete_views = {row[0] for row in db.execute("""SELECT id FROM analytics_daily WHERE
-            source=:source AND market=:market AND kind='creators' AND date BETWEEN :start_date AND :date
-            GROUP BY id HAVING COUNT(views)=COUNT(*) AND SUM(views)>0""",resolved)}
-        shortlist = sorted((r for r in matches if r["id"] in complete_views),
-                           key=lambda r:(-r["sales"]/r["views"],-r["sales"],r["id"]))[:3]
+        requested_id = option(data, "product_id", 160)
+        products = [r for r in rows if r["kind"] == "products"]
+        named_products = ([p for p in products if p["id"] == requested_id] if requested_id else
+                          mentioned_rows(products,data["text"]) if data["text"] not in (default_zh,default_en) else [])
+        if len(named_products)>1 or ((requested_id or explicit_ids(data["text"])) and not named_products):
+            return Analysis(t("请指定当前窗口内唯一的商品 ID。","Specify one product ID in this window."),[],needs_input=True)
+        target = named_products[0] if named_products else None
+        shortlist, video_ids, reliable = creator_candidates(db,resolved,matches,target["id"] if target else "")
     else:
         shortlist = analytics.leaderboard(matches,kind,{"sort":sort},limit=3)
         shortlist = [r for r in shortlist if r[sort] is not None and
@@ -139,6 +189,9 @@ def analyze(db, data, scope, english, *, require_product=False):
     if shared["source"] == "demo":
         head += t(" · 合成演示数据"," · synthetic demo data")
     if not shortlist:
+        if target:
+            return Analysis(head+"\n"+target["name"]+t(" · 未找到有可核对观看数据的关联达人。请补充同款视频与达人记录。",
+                          " · No linked creator with comparable views. Add videos and creator records for this product."),[],needs_input=True)
         if key == "interest" and comments:
             items, count = feedback(db, resolved, [], comments, t)
             chosen, check = purchase.select_check(items, t)
@@ -155,6 +208,8 @@ def analyze(db, data, scope, english, *, require_product=False):
 
     currency = resolved["currency"]
     lines = [head,"",t("窗口内记录","Window observations")]
+    if target:
+        lines.append(t("所选商品 · ","Selected product · ")+cite(target))
     for row in shortlist:
         columns = [(t("销量","units sold"),number(row["sales"])),("GMV",number(row["gmv"])+" "+currency)]
         if row["gmv_estimated"]:
@@ -169,6 +224,8 @@ def analyze(db, data, scope, english, *, require_product=False):
             columns.append((t("观看","views"),number(row["views"])))
         if key == "creator_fit":
             columns.append((t("每千次观看销量","units / 1,000 views"),number(1000*row["sales"]/row["views"])))
+            if not reliable(row):
+                columns.append((t("待补样","Exploratory"),t("核对覆盖、观看基数和视频","check coverage, views and links")))
         lines.append(cite(row)+" · "+" · ".join(f"{k} {v}" for k,v in columns)+
                      f" · {row['covered_days']}/{resolved['days']} "+t("天有快照","days observed"))
 
@@ -182,10 +239,13 @@ def analyze(db, data, scope, english, *, require_product=False):
         return "、".join(cite(r) for r in selected) or t("未记录","unrecorded")
     lines.append("")
     draft = ""
+    cues = ()
     items = []
     if key in COMMENT_SKILLS:
         products = linked("products") if key == "interest" else [lead]
         items, count = feedback(db, resolved, products, comments, t)
+        if data.get("_cue_source") and items:
+            items[0] = replace(items[0],source=data["_cue_source"])
         chosen, check = purchase.select_check(items, t, name if kind == "products" else "")
         requested = purchase.topic(data["text"]) if data["text"] not in (default_zh, default_en) else "detail"
         if key == "interest":
@@ -200,11 +260,17 @@ def analyze(db, data, scope, english, *, require_product=False):
             lines.append(purchase.verification(chosen, check, t, items))
         else:
             if chosen:
+                if key == "opportunity":
+                    cues = tuple({"text":x.text, "source":x.source} for x in purchase.candidates(items)[:8])
                 lines.append(t(f"样本线索 · {chosen.source} · {chosen.label(t)} · {check.topic}。不能据此承诺效果。",
                                f"Sample signal · {chosen.source} · {chosen.label(t)} · {check.topic}. This does not establish performance."))
                 if key == "opportunity":
                     lines.append(t("摘录 · ", "Excerpt · ") + chosen.text[:180])
-            if key in ("video_script", "community"):
+            if key in ("video_script", "community", "image_prompts"):
+                if comments and not chosen and requested=="detail" and any(x.question for x in items):
+                    lines.append(t("未能确定这条问题对应的实物特征。请在要求里写明要演示的动作或要查的说明，再起草。",
+                                   "Which feature should be checked? Specify the action or instructions to verify before drafting."))
+                    return Analysis("\n".join(lines), list(refs.values()), uses_comments=True, needs_input=True)
                 if requested != "detail":
                     if chosen and requested != chosen.topic:
                         lines.append(t("以下按你的选题制作，样本未直接支持该卖点。", "The brief sets the topic. This sample does not establish that claim."))
@@ -215,7 +281,8 @@ def analyze(db, data, scope, english, *, require_product=False):
                     return Analysis("\n".join(lines), list(refs.values()), uses_comments=bool(items), needs_input=True)
                 lines.append(t(f"制作说明 · {name} · 发布前核对{check.proof}，确认适用于同款、同地区和当期条件。",
                                f"Production note · {name} · Check {check.proof} for this variant, market and date before publishing."))
-                draft = purchase.draft(check, t, name=name, community=key == "community")
+                if key != "image_prompts":
+                    draft = purchase.draft(check, t, name=name, community=key == "community")
     if key == "opportunity":
         priced=[r["price"] for r in shortlist if r["price"] is not None]
         if len(priced) > 1:
@@ -237,8 +304,8 @@ def analyze(db, data, scope, english, *, require_product=False):
         creators, videos = relation("creators"),relation("videos")
         lines.append(t("关联记录只能帮你选样。保持同款、价格和投放期一致，检查订单来源及退货，不能把同期销量算给达人。",
                        "Use links for sampling. Match the variant, price and window. Check attributed orders and returns before crediting the creator."))
-        lines.append(t(f"{name} 的关联达人 · {creators}\n关联内容 · {videos}\n试投 · 联系关联达人，给新脚本分配独立链接，再与同商品原内容比较销量。",
-                       f"Creators linked to {name} · {creators}\nLinked videos · {videos}\nPilot · Contact a linked creator and assign a unique link to a new script. Compare units sold against existing content for the same product."))
+        lines.append(t(f"{name} 的关联达人 · {creators}\n关联内容 · {videos}",f"Creators linked to {name} · {creators}\nLinked videos · {videos}"))
+        lines.append(t("核对同款达人与视频后，再用独立链接对照试投。","Verify the creator and video first, then use a separate tracking link."))
     elif key == "growth":
         lines.append(t(f"验证 {name} · 以等长前窗为基线，复查成交增长是否持续。补入独立渠道同款、同市场、同日期的销量后再验证外部需求。当前证据不含 Amazon 销量。",
                        f"Validate {name} · Recheck growth against the equal-length prior window in the next period. Match independent channel data by SKU, market and dates before drawing a cross-platform conclusion. No Amazon sales are present in these observations."))
@@ -250,14 +317,20 @@ def analyze(db, data, scope, english, *, require_product=False):
         lines.append(t("复核 · 选一条关联视频复盘前三秒与商品出镜安排，再测试另一种开场；粉丝增长的具体来源待验证。",
                        "Review the first three seconds and product placement in one linked video, then test a different opening. Attribution of follower growth needs a separate test."))
     elif key == "creator_fit":
-        videos = relation("videos")
-        lines.append(t(f"先核对 {name} 的关联内容 · {videos}。请达人展示一次真实使用取舍，保留不适用的情形。试投用专属链接核对订单与退货。",
-                       f"Check content linked to {name} · {videos}. Ask for a real use case including limitations. Track pilot orders and returns with a unique link."))
-        lines.append(t(f"询价单 · 向 {name} 索取固定费、佣金率、样品及使用权报价。每千观看销量用于选取测试对象，实际获客成本须用谈妥费用与追踪订单计算。",
-                       f"Quote request · Ask {name} for the fixed fee, commission, sample and usage rights. Units per thousand views guide the shortlist. Calculate actual acquisition cost from negotiated spend and tracked orders."))
+        by_id = {r["id"]:r for r in rows if r["kind"]=="videos"}
+        for creator in shortlist:
+            videos = "、".join(cite(by_id[i])+t(f"（关联 {days} 天）",f" ({days} linked days)")
+                               for i,days in video_ids.get(creator["id"],[])[:2]) or t("未记录","unrecorded")
+            lines.append(t(f"{creator['name']} 的关联内容 · {videos}",f"Linked videos for {creator['name']} · {videos}"))
+        lines.append(t("销量和观看为达人全窗口数据，不能归给单品。缺日、少于千次观看或无关联视频时先补样。演示应保留不适用的情形。",
+                       "Totals cover the creator, not individual items. Check missing days, fewer than 1,000 views or missing videos before outreach. Include limitations."))
+        if reliable(lead):
+            lines.append(t(f"询价单 · 向 {name} 索取固定费、佣金率、样品及使用权报价。用专属链接核对订单与退货。",
+                           f"Quote request · Ask {name} for fees, commission, sample and usage rights. Track orders and returns by link."))
     elif key == "image_prompts":
-        lines.append(t(f"系列图拍摄提示词 · 以 {name} 的授权实物图为参考，四图保持同款、颜色和标识。\n1. 白底主图，正面三分之四机位，柔和阴影。\n2. 微距细节，侧光突出参考图确有的纹理。\n3. 使用场景，手部操作并留出文字区。\n4. 尺寸图，正侧双视图，用实测值后期标注。",
-                       f"Image series · Use a licensed reference of {name}; preserve the exact item, color and marks in all four frames.\n1. White-background packshot, three-quarter front angle, soft shadow.\n2. Macro detail, raking light, texture visible in the reference.\n3. In-use context, hands operating the real item, room for copy.\n4. Size reference, front and side views, add measured dimensions in post."))
+        lines.append("")
+        lines.append(t(f"系列图拍摄提示词 · 以 {name} 的授权实物图为参考，四图保持同款、颜色和标识。\n1. 白底主图，三分之四机位，保留型号。\n2. 细节图，近拍{check.proof}。\n3. 场景图，{check.action}留出文字区。\n4. 实物比例与尺寸图，{check.compare}仅标注核实的实测值。生成图不得作为效果证据。",
+                       f"Image series · Use a licensed reference of {name}. Preserve the variant, color and marks.\n1. White packshot with the model visible.\n2. Detail: {check.proof}.\n3. In use: {check.action} Leave room for copy.\n4. Scale: {check.compare} Add only verified measurements. Generated images do not prove performance."))
     elif key == "shop_plan":
         products=relation("products")
         orders, refunds = number(lead["orders"]), number(lead["refund_units"])
@@ -279,4 +352,5 @@ def analyze(db, data, scope, english, *, require_product=False):
         lines.extend(f"{cite(r)} · {role}" for r,role in zip(shortlist,roles))
         lines.append(t("谈判与复盘 · 分别协商样品、稿酬、佣金及素材使用期。每人交付一个开场和一条专属链接，按实际订单与费用对账，再决定续约。",
                        "Negotiation and review · Agree samples, fees, commission and usage term separately. Ask each creator for a hook and assign a unique link. Reconcile actual orders and fees before renewal."))
-    return Analysis("\n".join(lines), list(refs.values()), draft, bool(items))
+    return Analysis("\n".join(lines), list(refs.values()), draft, bool(items),
+                    product_id=lead["id"] if kind=="products" else "", cues=cues)

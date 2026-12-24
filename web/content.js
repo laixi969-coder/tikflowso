@@ -16,6 +16,7 @@ const statuses = {
   rejected: '待重做',
   blocked: '不可用',
 };
+const reasons = {other:'其他返修', mismatch:'错款或规格不符', unverified:'无法核验'};
 const rights = { reference: '仅参考', generate: '可生成', export: '可交付' };
 const kinds = {
   still: '生成场景图',
@@ -47,13 +48,15 @@ const fileTypes = 'image/png,image/jpeg,image/webp';
 export async function renderContent(root, c, { get, esc, download }) {
   const product = c.params.product_id || '';
   const context = {source:c.source,market:c.market,date:c.date,days:c.days,product_id:product};
+  const handoff = Object.fromEntries(['chat','turn','revision','decision_id','decision_version']
+    .filter(k => c.params[k]).map(k => [k,c.params[k]]));
   const [me,brief] = await Promise.all([get('me'),product ? get('product-brief?'+new URLSearchParams({...context,locale:document.documentElement.lang})) : null]);
   const en=document.documentElement.lang==='en-US';
   const t=(zh,english)=>en?english:zh;
   const hint=brief?.shot_hint || (brief?.category?.includes("数码") ? t("先拍桌面全景，再展示接口和佩戴或使用动作。","Start wide, then show a detail and how to use it.") :
     t("先交代使用场景，再拍材质细节，最后用手持或实物对照交代尺寸。","Show the setting, a close-up of the finish and an object for scale."));
   if (me.guest) {
-    const signin=esc("#account?"+new URLSearchParams({resume:"content",...context}));
+    const signin=esc("#account?"+new URLSearchParams({resume:"content",...context,...handoff}));
     root.innerHTML=`<section class="panel brief-preview"><div>
       <small>${esc(c.market)} · ${esc(c.date)} · ${esc(product)}</small>
       <h2 data-source-text>${esc(brief?.name||t("商品场景图与图文复刻","Product images and galleries"))}</h2>
@@ -92,12 +95,12 @@ export async function renderContent(root, c, { get, esc, download }) {
   const find = (id) => assets().find((a) => a.id === id);
   const picked = () => selected.map(find).filter(Boolean);
   const images = () => assets().filter((a) => a.mime.startsWith('image/'));
-  const scope = { source: c.params.product_id ? c.source : '', date: c.date, days: c.days };
+  const scope = { source: c.params.product_id ? c.source : '', date: c.date, days: Number(c.days) };
   root.innerHTML = `<div class="ct">
     <div class="ct-line"><a class="tf-back" href="#creative">← AI 创作工具</a><a class="tf-back" href="#creative?tool=remake">视频链接与原片拆镜 →</a></div>
     <section class="panel tf-panel"><div class="ct-line"><h2>商品场景图与图文复刻</h2><div class="ct-line"><select aria-label="已存草稿" name="draft"></select>${btn('open', '打开') + btn('save', '保存方案') + btn('copy', '另存') + btn('removeDraft', '删除草稿')}</div></div>
-    <div class="tf-form ct-meta">${input('方案名称', 'title', product ? brief.name.slice(0,120) + ' · 商品素材' : '灵感创作 · ' + new Date().toISOString().slice(0, 10), 'maxlength="150"') + select('目标市场', 'market', lib.markets, c.market) + input('平台', 'platform', c.market === 'CN' ? '抖音' : 'TikTok Shop') + input('商品 ID（可选）', 'product', product) + input('款色 / 尺码 / 临时 SKU', 'sku', '', 'maxlength="80"')}</div>
-    <p class="muted" data-context></p><aside data-shot-hint hidden></aside></section>
+    <div class="tf-form ct-meta">${input('内部方案名称', 'title', product ? brief.name.slice(0,120) + ' · 商品素材' : '灵感创作 · ' + new Date().toISOString().slice(0, 10), 'maxlength="150"') + select('目标市场', 'market', lib.markets, c.market) + select('制作语言', 'language', ['zh-CN','en-US'], en ? 'en-US' : 'zh-CN') + input('平台', 'platform', c.market === 'CN' ? '抖音' : 'TikTok Shop') + input('商品 ID（可选）', 'product', product) + input('款色 / 尺码 / 临时 SKU', 'sku', '', 'maxlength="80"')}</div>
+    <p class="muted" data-context></p><aside data-shot-hint hidden></aside><aside data-confirmed-script hidden></aside></section>
     <output class="ct-message" role="status"></output>
     <div class="ct-layout">
     <section class="panel tf-panel">
@@ -141,7 +144,10 @@ export async function renderContent(root, c, { get, esc, download }) {
         <small data-image-cap></small>
       </div>
       <div class="tf-form" data-tab="gallery" hidden>
-        ${multi('图文正文', 'body', '在此改写商品卖点、步骤和规格') + input('标签', 'tags') + input('每张静图展示秒数', 'seconds', '3', 'type="number" min="0.25" max="15" step="0.25"')}
+        ${input('对外标题（可留空）', 'publicTitle') + multi('图文正文', 'body', '在此改写商品卖点、步骤和规格') + input('标签', 'tags') + input('每张静图展示秒数', 'seconds', '3', 'type="number" min="0.25" max="15" step="0.25"')}
+        <label class="ct-check"><input type="checkbox" name="checkCopy">已核对商品、页内文字、标题、正文及标签的语言、规格、价格和事实依据</label>
+        <label class="ct-check"><input type="checkbox" name="checkOrder">已按交付顺序复核所选版本</label>
+        <div class="ct-line">${btn('review-delivery', '确认交付文案')}<small data-review-status></small></div>
         <div class="ct-line">${btn('export', '按顺序下载 ZIP', true) + btn('sequence', '合成静音竖屏短片')}</div>
         <small>整包仅含交付文件、标题正文、标签与规格清单。视频采用完整画幅，空余区域留边。</small>
       </div>
@@ -164,6 +170,59 @@ export async function renderContent(root, c, { get, esc, download }) {
     out.textContent = str;
     out.classList.toggle('bad', bad);
   };
+  let script = null, linked = {}, linkedProduct, linkedMarket;
+  const sameTarget = () => val('product') === linkedProduct && val('market') === linkedMarket;
+  const provenance = () => {
+    const record = {...scope, language: val('language'), ...(sameTarget() ? linked : {})};
+    if (script && script.locale !== record.language) {
+      for (const key of ['script_chat','script_turn','script_revision']) delete record[key];
+    }
+    return record;
+  };
+  async function loadScript(data) {
+    script = null;
+    linked = {};
+    linkedProduct = val('product');
+    linkedMarket = val('market');
+    if (data.decision_id) Object.assign(linked, {
+      decision_id: Number(data.decision_id), decision_version: data.decision_version,
+    });
+    if (!data.script_chat) return;
+    const params = new URLSearchParams({
+      chat: data.script_chat, turn: data.script_turn, revision: data.script_revision,
+      ...scope, market: linkedMarket, product_id: linkedProduct,
+    });
+    script = await get('assistant/draft?' + params);
+    if (script.decision_id !== linked.decision_id || script.decision_version !== linked.decision_version)
+      throw Error('稿件与判断版本不一致，请从已保存的稿件重新进入');
+    field('language').value = script.locale;
+    Object.assign(linked, {script_chat: script.chat, script_turn: script.turn, script_revision: script.revision});
+  }
+  function showScript() {
+    const box = q('[data-confirmed-script]');
+    box.hidden = !sameTarget() || !script || script.locale !== val('language');
+    if (box.hidden) return box.replaceChildren();
+    const community = script.skill === 'community';
+    box.innerHTML = '<b>已保存' + (community ? '短文' : '脚本') + ' v' + script.revision + '</b> · ' +
+      esc(script.locale) + '<p>仅供本人查看。点击采用后，所选内容会填入方案，可随方案共享或提交生成。</p>' +
+      script.draft.split(/\n/).map((line,i) => '<div class="ct-line"><span data-source-text>' + esc(line) + '</span>' +
+        (community || !line.trim() ? '' : '<button class="btn" data-do="use-shot" data-use-shot="' + i + '">采用画面</button>') + '</div>').join('') +
+      (community ? btn('use-body','采用为图文正文') : '');
+  }
+  const delivery = () => ({
+    ids: [...selected], market: val('market'), plan: val('title'), title: val('publicTitle'),
+    body: val('body'), tags: val('tags'), language: val('language'),
+  });
+  let review = null, previous = '';
+  function updateReview() {
+    const key = JSON.stringify(delivery());
+    if (previous !== key) {
+      previous = key;
+      field('checkCopy').checked = field('checkOrder').checked = false;
+    }
+    if (!field('checkCopy').checked || !field('checkOrder').checked) review = null;
+    q('[data-review-status]').textContent = review ? '已确认当前版本' : '含文案时请先逐项确认';
+  }
   const auth = () => {
     if (!field('consent').checked) throw Error('请先核实素材使用范围并勾选确认');
     return {
@@ -172,7 +231,7 @@ export async function renderContent(root, c, { get, esc, download }) {
       platform: val('platform'),
       sku: val('sku'),
       product: val('product'),
-      source: scope.source,
+      ...provenance(),
       rights: val('rights'),
       expires: val('expires'),
     };
@@ -210,7 +269,8 @@ export async function renderContent(root, c, { get, esc, download }) {
         ' 天。榜单图片只作研究参考，请上传有权使用的实物。'
       : '可先保存方案。无需参考视频，制作记录不会写入销量或 GMV。';
     const tip=q('[data-shot-hint]');
-    tip.hidden=!brief || val('product')!==product || val('market')!==c.market || scope.source!==c.source;
+    showScript();
+    tip.hidden=!q('[data-confirmed-script]').hidden || scope.date!==c.date || Number(scope.days)!==Number(c.days) || !brief || val('product')!==product || val('market')!==c.market || scope.source!==c.source;
     tip.textContent=tip.hidden ? '' : brief.name+' · '+hint;
     field('draft').innerHTML =
       '<option value="">已存草稿</option>' +
@@ -238,6 +298,7 @@ export async function renderContent(root, c, { get, esc, download }) {
   }
   function order() {
     selected = selected.filter(find);
+    updateReview();
     q('[data-order]').innerHTML =
       picked()
         .map(
@@ -322,8 +383,15 @@ export async function renderContent(root, c, { get, esc, download }) {
       <div class="ct-compare">${[...originals, a].map((x) => `<figure>${thumb(x)}<figcaption>${esc(x.name)} · ${line(x)}</figcaption></figure>`).join('')}</div>
       <p>${esc([a.market, m.platform, m.product, m.origin, m.page ? '第 ' + m.page + ' 页' : '', m.scene, a.exported ? '首次导出 ' + new Date(a.exported * 1000).toLocaleString() : '', m.provider?.label, m.work ? '源作品 ' + m.work + ' v' + m.revision : '', a.expires ? '授权至 ' + a.expires : ''].filter(Boolean).join(' · '))}</p>
       <details><summary>制作记录与文件指纹</summary><p>${esc(m.prompt)}</p><code>${esc(a.digest)}</code></details>
-      <div class="tf-form"><label>质检备注<input maxlength="500" value="${esc(m.note)}"></label>
-      <label class="ct-check"><input type="checkbox">已核验款色、数量、细节、品牌、肖像和授权范围，视频已检查首中尾帧。生成画面仅作示意，不作性能证明</label></div>
+      <p>${esc(m.labels?.map(x=>x.text).join(' · ') || '')}</p>
+      ${a.reviews?.length ? '<details data-reviews><summary>最近质检记录</summary>' + a.reviews.map(x =>
+        '<p>'+esc([new Date(x.reviewed*1000).toLocaleString(),x.mine?'本人':'团队成员',statuses[x.action],reasons[x.reason],x.note].filter(Boolean).join(' · '))+'</p>').join('')+'</details>' : ''}
+      <div class="tf-form"><label>退回原因（仅退回时使用）<select data-reason>${Object.entries(reasons).map(([k,v])=>'<option value="'+k+'">'+v+'</option>').join('')}</select></label>
+      <label>质检备注（可填写页码、时间码与返修要求）<input maxlength="500" value="${esc(m.note)}"></label>
+      <label class="ct-check"><input type="checkbox" data-check="product">已对照实物核验款色、件数、比例、细节及可读文字</label>
+      <label class="ct-check"><input type="checkbox" data-check="brand">已检查品牌、标识、包装、旧字残留及遮挡</label>
+      <label class="ct-check"><input type="checkbox" data-check="rights">已核实素材、肖像和交付范围，生成画面不作性能证明</label>
+      ${a.mime === 'video/mp4' ? '<label class="ct-check"><input type="checkbox" data-check="motion">已完整回放，核对手物接触、跨镜一致性、闪烁、切点、声音与字幕（如有）</label>' : ''}</div>
       <div class="ct-line">${btn('approved', '通过', true) + btn('rejected', '退回') + btn('adopted', '采用') + btn('file', '下载原尺寸') + btn('revoke', '撤销授权') + btn('delete', '删除素材')}</div><output role="status"></output>`;
     root.append(d);
     d.onclose = () => d.remove();
@@ -370,13 +438,15 @@ export async function renderContent(root, c, { get, esc, download }) {
           !confirm('该素材及所有引用它的派生成果将不可用，确认继续？')
         )
           return;
+        const checks = Object.fromEntries([...d.querySelectorAll('[data-check]')].map(f => [f.dataset.check,f.checked]));
         await api('review', {
           id: a.id,
           action,
-          note: d.querySelector('input').value,
-          checked: d.querySelector('[type=checkbox]').checked,
+          note: d.querySelector('input').value, reason: d.querySelector('[data-reason]').value,
+          checks, checked: Object.values(checks).every(Boolean),
         });
         d.close();
+        previous = "";
         await reload();
       } catch (err) {
         d.querySelector('output').textContent = err.message;
@@ -397,7 +467,7 @@ export async function renderContent(root, c, { get, esc, download }) {
       platform: val('platform'),
       product: val('product'),
       sku: val('sku') || list[0].sku,
-      source: scope.source,
+      ...provenance(),
       name: val('title'),
       refs: selected.slice(),
       roles: [...root.querySelectorAll('[data-role]')].map((f) => f.value),
@@ -548,7 +618,7 @@ export async function renderContent(root, c, { get, esc, download }) {
   }
 
   const savedFields =
-    'title market platform product sku category ratio background display scene prompt copies body tags seconds preset motionRatio resolution action'.split(
+    'title publicTitle language market platform product sku category ratio background display scene prompt copies body tags seconds preset motionRatio resolution action'.split(
       ' ',
     );
   async function drafts(action) {
@@ -557,9 +627,15 @@ export async function renderContent(root, c, { get, esc, download }) {
       draft = { id: r.id, revision: r.revision };
       const data = r.data;
       scope.source = data.source || '';
-      scope.days = data.days;
+      scope.days = data.days == null ? undefined : Number(data.days);
       scope.date = data.date;
+      field('publicTitle').value = '';
+      field('language').value = en ? 'en-US' : 'zh-CN';
+      q('[data-confirmed-script]').replaceChildren();
+      q('[data-shot-hint]').hidden = true;
       for (const name of savedFields) if (typeof data[name] === 'string') field(name).value = data[name];
+      await loadScript(data);
+      previous = '';
       roles.clear();
       selected = Array.isArray(data.selected) ? data.selected.filter(find) : [];
       selected.forEach((id) => {
@@ -585,7 +661,7 @@ export async function renderContent(root, c, { get, esc, download }) {
         ...(action === 'save' ? draft : {}),
         title: val('title'),
         data: {
-          ...scope,
+          ...provenance(),
           ...data,
           selected,
           roles: Object.fromEntries(roles),
@@ -669,6 +745,17 @@ export async function renderContent(root, c, { get, esc, download }) {
       id = b.closest('[data-id]')?.dataset.id,
       a = find(id),
       t = lib.tasks.find((t) => t.id === id);
+    if (action === 'use-shot' || action === 'use-body') {
+      const body = action === 'use-body';
+      const target = field(body ? 'body' : 'prompt');
+      const line = body ? script.draft : script.draft.split(/\n/)[Number(b.dataset.useShot)];
+      if (target.value.trim() && !confirm('用所选内容替换当前已填写的文字？')) return;
+      target.value = body ? line : (line.split(/[|｜]/)[1] || line).trim();
+      target.dispatchEvent(new Event('input', {bubbles:true}));
+      tab(body ? 'gallery' : 'still');
+      target.focus();
+      return;
+    }
     if (['open', 'save', 'copy', 'removeDraft'].includes(action)) return drafts(action);
     if (action.startsWith('tab-')) {
       tab(action.slice(4));
@@ -751,10 +838,12 @@ export async function renderContent(root, c, { get, esc, download }) {
         {
           url,
           esc,
-          save: async (bytes, parents) => {
+          save: async (bytes, parents, labels) => {
             const r = await api('assets', {
               bytes,
-              parents,
+              parents, labels,
+              ...Object.fromEntries(['date','days','language','decision_id','decision_version','script_chat','script_turn','script_revision']
+                .filter(k => a.details[k] != null).map(k => [k,a.details[k]])),
               confirmed: true,
               rights: a.rights,
               name: a.name.slice(0, 160) + ' · 编辑版',
@@ -801,17 +890,22 @@ export async function renderContent(root, c, { get, esc, download }) {
       preview([]);
       message('已提交 ' + r.jobs.length + ' 项，可离开页面后返回查看。');
     }
+    if (action === 'review-delivery') {
+      const item = delivery();
+      const result = await api(action, {...item, checks: {
+        copy: field('checkCopy').checked, order: field('checkOrder').checked,
+      }});
+      if (JSON.stringify(item) === previous) review = result.review;
+      updateReview();
+      return;
+    }
     if (action === 'export') {
+      const item = delivery();
+      if ((item.title || item.body || item.tags) && !review) throw Error('请先确认当前版本的交付文案及顺序');
       const r = await fetch(apiUrl('export'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          ids: selected,
-          market: val('market'),
-          title: val('title'),
-          body: val('body'),
-          tags: val('tags'),
-        }),
+        body: JSON.stringify({...item, review}),
       });
       if (!r.ok) throw Error((await r.json()).error);
       return download(await r.blob(), 'tikflowso-content.zip');
@@ -837,6 +931,8 @@ export async function renderContent(root, c, { get, esc, download }) {
   const view = host;
   view.oninput = (e) => {
     if (e.target.closest('dialog')) return;
+    updateReview();
+    if (e.target.matches('[name=language],[name=market],[name=product]')) showScript();
     if (e.target.hasAttribute('data-row')) {
       quote = null;
       q('[data-cost]')?.replaceChildren();
@@ -853,7 +949,7 @@ export async function renderContent(root, c, { get, esc, download }) {
       field('consent').checked = false;
       library();
     }
-    if (f === field('product')) library();
+    if (f === field('product') || f === field('language')) library();
     if (f === field('category')) setup();
     if (f === field('swap') && f.checked) field('batch').checked = false;
     if (f === field('batch') && f.checked) field('swap').checked = false;
@@ -900,6 +996,7 @@ export async function renderContent(root, c, { get, esc, download }) {
     e.preventDefault();
     field('files').files = e.dataTransfer.files;
   };
+  await loadScript({...handoff,script_chat:handoff.chat,script_turn:handoff.turn,script_revision:handoff.revision});
   library();
   setup();
   tasks();

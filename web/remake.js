@@ -17,6 +17,12 @@ export async function renderRemake(root,c,{get,esc}) {
   const thumb=(n,slot,alt)=>'<img loading="lazy" src="'+href(slot+'-'+n)+'" alt="'+alt+'">';
   const box=(title,html)=>'<section class="panel tf-panel"><h2>'+title+'</h2>'+html+'</section>';
   const file=(label,name,accept)=>'<label>'+label+'<input name="'+name+'" type="file" accept="'+accept+'"></label>';
+  const languageField=()=>{
+    const english=(work?.language || (c.market==='CN'?'zh-CN':'en-US'))==='en-US';
+    return '<label>目标口播语言<select name="language"><option value="zh-CN"'+(!english?' selected':'')+'>普通话</option>'+
+      '<option value="en-US"'+(english?' selected':'')+'>美式英语</option></select></label>';
+  };
+  const cut=i=>work.frame_edges ? work.frame_edges[i]/24 : work.shots.slice(0,i).reduce((sum,s)=>sum+s.seconds,0);
   async function approve(stage,mode,link=false){
     if(mode!=='live'&&!link)return true;
     const [routes,me]=await Promise.all([get('remakes'),get('me')]);
@@ -37,6 +43,7 @@ export async function renderRemake(root,c,{get,esc}) {
       '<form class="tf-form" data-form="import"><label>分享链接或 MP4 直链<input name="url" maxlength="3000" placeholder="粘贴原片链接"></label>'+
       file('或上传 MP4 · 最多 25 MiB，最长 3 分钟','upload','video/mp4,.mp4')+
       '<label>制作方式<select name="mode">'+modes+'<option value="demo">本地静音分镜样片</option></select></label>'+
+      (modes?languageField():'')+
       '<label>口播或字幕（选填）<textarea name="transcript" rows="2" maxlength="12000"></textarea></label>'+
       '<button class="btn primary">拆解原片</button></form><p><a href="#account?section=models">我的模型平台</a></p>')+
       box('四个镜头看外套搭配','<div class="rm-example"><img src="/api/remakes/actors/example" alt="外套搭配示例人物"><div><p>16 秒 · 本地示例</p>'+act('sample','体验示例')+'</div></div>')+'</div>'+
@@ -76,7 +83,11 @@ export async function renderRemake(root,c,{get,esc}) {
   function board() {
     return box('确认分镜','<p>'+esc(work.actor_name)+' · '+work.shots.length+' 镜</p><form class="tf-form" data-form="render">'+work.shots.map((s,i)=>'<fieldset><legend>第 '+(i+1)+' 镜 · '+esc(s.title)+'</legend><div class="rm-pairs"><figure>'+thumb(i,'frame','原片关键帧')+'<figcaption>原片 · '+shotTime(s.at)+'</figcaption></figure><figure>'+thumb(i,'board','复刻关键帧')+'<figcaption>复刻关键帧</figcaption></figure></div>'+
       '<label>镜头提示词<textarea name="prompt" rows="3" required maxlength="1500">'+esc(s.prompt)+'</textarea></label><label>台词<textarea name="dialogue" rows="2" maxlength="500">'+esc(s.dialogue)+'</textarea></label><label>成片时长（秒）<input name="seconds" type="number" required min="0.25" max="15" step="0.01" value="'+s.seconds+'"></label><button class="btn" value="redo-'+i+'">保存并只重做此镜关键帧</button></fieldset>').join('')+
-      (work.mode==='demo'?'<p class="muted">本地分镜样片 · 静音</p>':'<label>声音<select name="sound"><option value="native">模型配音</option>'+(work.has_voice?'<option value="actor">所选人物的声音</option>':'')+'<option value="silent">静音</option></select></label><label><input type="checkbox" name="motion" checked> 使用原片的无声动作参考</label>')+
+      (work.mode==='demo'?'<p class="muted">本地分镜样片 · 静音</p>':languageField()+
+        '<small>按上方台词原文配音。切换语言后请同步改稿。估算每秒最多 5 个汉字或 3 个英文单词。</small>'+
+        '<label>声音<select name="sound"><option value="native">模型配音</option>'+(work.has_voice?'<option value="actor"'+(work.sound==='actor'?' selected':'')+'>所选人物的声音</option>':'')+
+        '<option value="silent"'+(work.sound==='silent'?' selected':'')+'>静音</option></select></label><label><input type="checkbox" name="motion"'+(work.use_motion===false?'':' checked')+'> 使用原片的无声动作参考</label>'+
+        (work.variant_of?'<small>有缓存时会复用未改动的片段。修改配音、动作参考或画面可能需要重新生成。</small>':''))+
       '<div class="rm-actions"><button class="btn primary" value="render">'+(work.mode==='demo'?'生成分镜样片':'确认并生成成片')+'</button><button class="btn" value="save">保存分镜</button>'+act('choose','更换人物、服装、商品或背景')+'</div></form><a href="/api/'+base+'/pack" download>下载已保存的分镜包</a>');
   }
   function compareAt(index=0) {
@@ -85,10 +96,9 @@ export async function renderRemake(root,c,{get,esc}) {
     if(!comparison){
       const align=(force=false)=>{
         const time=output.currentTime;
-        let offset=0;
-        const shot=work.shots.find((s,i)=>{if(time<offset+s.seconds||i===work.shots.length-1)return true;offset+=s.seconds;return false;});
-        const speed=(shot.end-shot.start)/shot.seconds;
-        const target=Math.min(shot.end,shot.start+(time-offset)*speed);
+        const i=work.shots.findIndex((s,i)=>time<cut(i+1)||i===work.shots.length-1);
+        const shot=work.shots[i], speed=(shot.end-shot.start)/(cut(i+1)-cut(i));
+        const target=Math.min(shot.end,shot.start+(time-cut(i))*speed);
         reference.playbackRate=Math.min(4,Math.max(.25,speed));
         if(force||Math.abs(target-reference.currentTime)>.22)reference.currentTime=target;
       };
@@ -99,7 +109,7 @@ export async function renderRemake(root,c,{get,esc}) {
       output.addEventListener('pause',()=>reference.pause());
       comparison=align;
     }
-    output.currentTime=work.shots.slice(0,index).reduce((n,s)=>n+s.seconds,0);
+    output.currentTime=cut(index);
     comparison(true);
     Promise.all([reference.play(),output.play()]).catch(err=>{root.querySelector('output').textContent=err.message;});
   }
@@ -112,7 +122,7 @@ export async function renderRemake(root,c,{get,esc}) {
     if(lib.guest)return '';
     let start=0;
     const rows=work.shots.map((shot,i)=>{
-      const end=Number((start+shot.seconds).toFixed(3));
+      const end=Number(cut(i+1).toFixed(3));
       const row='<fieldset><legend>第 '+(i+1)+' 镜</legend><div class="tf-fields">'+
         '<label>开始秒数<input type="number" min="0" step="0.001" name="start" value="'+start+'"></label>'+
         '<label>结束秒数<input type="number" min="0" step="0.001" name="end" value="'+end+'"></label></div>'+
@@ -120,10 +130,10 @@ export async function renderRemake(root,c,{get,esc}) {
       start=end;return row;
     }).join('');
     return '<details><summary>交付包 · 改字幕与固定品牌角标</summary><form data-form="delivery" class="tf-form">'+
-      '<p>字幕单独导出为 SRT，不改变口播。角标等比合成至成片副本，不修改源作品。可另附封面、口播稿与规格清单。</p>'+rows+
+      '<p>字幕单独导出为 SRT，不改变口播。请核对品牌、价格、单位、否定词与实际画面，预留每秒 8 个汉字或 4 个英文单词的阅读时间。角标合成至副本。</p>'+rows+
       file('授权品牌角标（选填）','logo','image/jpeg,image/png,image/webp')+
       '<label>角标位置<select name="position"><option value="tr">右上</option><option value="tl">左上</option><option value="br">右下</option><option value="bl">左下</option></select></label>'+
-      '<label><input type="checkbox" required name="confirmed">已确认成片和品牌授权，角标不遮挡来源标识</label><button class="btn primary">下载交付包</button></form></details>';
+      '<label><input type="checkbox" required name="confirmed">已核对口播与字幕，已确认成片和品牌授权，角标不遮挡来源标识</label><button class="btn primary">下载交付包</button></form></details>';
   }
   function completed() {
     return box('原片与成片','<div class="rm-pairs">'+player('original','参考原片')+player('final',work.mode==='demo'?'静音分镜样片':'生成成片')+'</div><div class="rm-actions">'+act('compare','同步对照播放')+'<a class="btn primary" href="'+href('final')+'?download=1" download>下载 MP4</a><a class="btn" href="/api/'+base+'/pack" download>下载分镜包</a>'+act('variant','用这套分镜做新版本')+'</div>'+motionReview()+delivery());
@@ -144,7 +154,10 @@ export async function renderRemake(root,c,{get,esc}) {
               ' 个远端任务可续查。用相同参数继续时将复用已有进度。':'')+
             (work.mode==='live'?'重试前请核对服务商账单，已产生的外部费用另计。':''):'')+'</p>';
         if(work.stage==='source')body+=box('重新拆解原片','<form class="tf-form" data-form="retry"><label>补充口播<textarea name="transcript" maxlength="12000">'+esc(work.transcript||'')+'</textarea></label><button class="btn">重新拆解</button></form>');
-        else if(work.stage==='complete')body+=completed();
+        else if(work.stage==='complete'){
+          if(work.reused_shots?.length)body+='<p>已复用第 '+work.reused_shots.map(i=>i+1).join('、')+' 镜视频，本次未重复请求这些片段。</p>';
+          body+=completed();
+        }
         else body+='<div class="rm-work"><aside class="panel">'+player('original','参考原片')+'</aside><div>'+(choosing?actors():work.stage==='analyzed'?analysis():board())+'</div></div>';
         if(work.mode==='live'&&['board','complete'].includes(work.stage))body+='<a class="btn" href="#creative?tool=content&board='+work.id+'">从分镜制作图文</a>';
         body+='<div class="rm-actions">'+act('delete','删除作品')+'</div>';
@@ -186,15 +199,16 @@ export async function renderRemake(root,c,{get,esc}) {
     run(async()=>{
       if(action==='import'){
         const upload=d.get('upload'),url=d.get('url').trim(),transcript=d.get('transcript'),mode=d.get('mode');
+        const language=mode==='live'?{language:d.get('language')}:{};
         if(Boolean(upload.size)===Boolean(url))throw Error('请选择一份 MP4 或粘贴一个链接');
         if(!await approve('拆解原片',mode,!!url))return;
         let r;
         if(upload.size){
           if(upload.size>25*1024*1024)throw Error('原片最多 25 MiB');
           const caption=new TextEncoder().encode(transcript);
-          const res=await fetch('/api/remakes/upload?'+new URLSearchParams({title:upload.name,mode}),{method:'POST',headers:{'Content-Type':'application/octet-stream','X-Transcript-Bytes':String(caption.length)},body:new Blob([caption,upload])});
+          const res=await fetch('/api/remakes/upload?'+new URLSearchParams({title:upload.name,mode,...language}),{method:'POST',headers:{'Content-Type':'application/octet-stream','X-Transcript-Bytes':String(caption.length)},body:new Blob([caption,upload])});
           r=await res.json();if(!res.ok)throw Error(r.error);
-        }else r=await get('remakes',{url,mode,transcript});
+        }else r=await get('remakes',{url,mode,transcript,...language});
         location.hash=workLink(r.id);return;
       }
       if(action==='actor'){
@@ -222,7 +236,7 @@ export async function renderRemake(root,c,{get,esc}) {
         confirmed:d.has('confirmed'),edit_shots:d.getAll('edit_shots').map(Number),actor_id:d.get('actor'),garment:await fileData(d.get('garment')),garment_name:d.get('garment')?.name,keep_garment:d.has('keep'),revision:work.revision});choosing=false;}
       if(action==='render'){
         const shots=Array.from(form.querySelectorAll('fieldset'),f=>({prompt:f.querySelector('[name=prompt]').value,dialogue:f.querySelector('[name=dialogue]').value,seconds:Number(f.querySelector('[name=seconds]').value)}));
-        work=await get(base+'/save',{revision:work.revision,shots});message='分镜已保存。';
+        work=await get(base+'/save',{revision:work.revision,shots,...(d.has('language')?{language:d.get('language')}:{})});message='分镜已保存。';
         if(submit?.startsWith('redo-'))await get(base+'/board',{revision:work.revision,redo:Number(submit.slice(5))});
         else if(submit!=='save')await get(base+'/render',{revision:work.revision,sound:d.get('sound')||'silent',motion:d.has('motion')});
       }

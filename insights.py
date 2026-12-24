@@ -15,12 +15,41 @@ TOKENS = re.compile("|".join(
     word if not word.isascii() else r"\b"+word+r"\b"
     for word in sorted(sum(WORDS.values(),()),key=len,reverse=True)),re.I)
 NEGATION = re.compile(r"(?:不太|不够|没有|不|没|并非|(?:\bnot|\bnever|n't)(?:\s+very)?\s+)$",re.I)
+CLAUSES = re.compile(r"[^。！？!?\n.；;，,]+[?？]?")
+QUESTION_CLAUSE = re.compile(r"[?？]|吗|能否|是否|会不会|^(?:does|do|can|could|is|are|will)\b",re.I)
+
+
+def review_samples(reviews, scope):
+    """Keep the first eligible occurrence and its original, one-based snapshot index."""
+    seen = set()
+    samples = []
+    for index, review in enumerate(reviews, 1):
+        day = review.get("date")
+        if day and not scope["start_date"] <= day <= scope["date"]:
+            continue
+        key = " ".join(review["text"].split()).casefold()
+        if key and key not in seen:
+            seen.add(key)
+            samples.append((index, review))
+    return samples
+
+
+def review_analysis(reviews, scope):
+    from purchase import observe
+    samples = review_samples(reviews, scope)
+    labels = []
+    for index, review in samples:
+        observation = observe("", review["text"].strip())
+        labels.append({"index":index, "zh":observation.label(lambda zh,en:zh),
+                        "en":observation.label(lambda zh,en:en)})
+    return {"review_samples":labels, "review_sentiment":sentiment([r for _,r in samples])}
 
 
 def sentiment(reviews):
     labels=[]
     for review in reviews:
-        text=review["text"].casefold()
+        # "Does it leak?" is a question. Keep an adjacent report such as "Mine leaks."
+        text="。".join(c for c in CLAUSES.findall(review["text"].casefold()) if not QUESTION_CLAUSE.search(c.strip()))
         signals={"positive":[], "negative":[]}
         for m in TOKENS.finditer(text):
             term=m.group()
@@ -31,7 +60,7 @@ def sentiment(reviews):
         present=[k for k,words in signals.items() if words]
         label="mixed" if len(present)==2 else present[0] if present else "unknown"
         labels.append({"label":label,"signals":list(dict.fromkeys(signals["positive"]+signals["negative"]))})
-    return {"method":"zh-en-lexicon-v1","counts":dict(Counter(r["label"] for r in labels)),"reviews":labels}
+    return {"method":"zh-en-lexicon-v2","counts":dict(Counter(r["label"] for r in labels)),"reviews":labels}
 
 
 def study(db,params):

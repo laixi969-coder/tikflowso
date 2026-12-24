@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+from . import media
 
 HELPER = Path(__file__).parent / 'resources' / 'openmotion' / 'measure_motion.py'
 LOCAL_PYTHON = Path(__file__).resolve().parents[1] / '.data' / 'media-runtime' / 'bin' / 'python'
@@ -34,13 +35,13 @@ def observe(source, edges):
 
 def compare(final, shots):
     windows = []
-    at = 0
-    for shot in shots:
+    edges = media.timeline(s['seconds'] for s in shots)
+    for i, shot in enumerate(shots):
+        at = edges[i] / 24
         source = shot['source_motion']
-        scale = shot['seconds'] / (shot['end'] - shot['start'])
+        scale = (edges[i+1]/24 - at) / (shot['end'] - shot['start'])
         windows.append({'start': round(at + (source['start']-shot['start'])*scale, 4),
                         'end': round(at + (source['end']-shot['start'])*scale, 4), 'reference': source})
-        at += shot['seconds']
     return measure(final, windows)
 
 

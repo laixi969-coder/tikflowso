@@ -16,6 +16,7 @@ export async function editImage(host, asset, options, { esc, url, save }) {
     '<div class="ct-line"><button class="btn" data-act="crop">裁切</button><button class="btn" data-act="rotate">旋转 90°</button><button class="btn" data-act="undo">撤销</button></div>' +
     '<label>文字或底色<input type="color" value="#ffffff"></label><button class="btn" data-act="fill">填充选区</button>' +
     '<label>标题、规格或价格<input name="copy" maxlength="150"></label><button class="btn" data-act="type">在选区排字</button>' +
+    '<small>点击已排文字可定位选区。改字先填充原选区，再排新字。原图印字需人工核对。</small><div data-labels class="ct-line"></div>' +
     '<label>商品、Logo 或其他图层<select>' +
     options.map((a) => '<option value="' + a.id + '">' + esc(a.name) + '</option>').join('') +
     '</select></label>' +
@@ -34,6 +35,7 @@ export async function editImage(host, asset, options, { esc, url, save }) {
   const source = await image(asset.id);
   let frame = document.createElement('canvas'),
     refs = [asset.id],
+    labels = asset.details.labels || [],
     start;
   frame.width = source.naturalWidth;
   frame.height = source.naturalHeight;
@@ -51,6 +53,10 @@ export async function editImage(host, asset, options, { esc, url, save }) {
     ctx.lineWidth = Math.max(2, canvas.width / 300);
     ctx.strokeRect(...rect());
   }
+  function showLabels() {
+    dialog.querySelector('[data-labels]').innerHTML = labels.map((label,i) =>
+      '<button class="btn" data-act="locate" data-i="'+i+'">'+esc(label.text)+'</button>').join('');
+  }
   function point(e) {
     const r = canvas.getBoundingClientRect();
     return [
@@ -62,6 +68,7 @@ export async function editImage(host, asset, options, { esc, url, save }) {
     draw([0, 0, frame.width, frame.height]);
   }
   all();
+  showLabels();
   fields.forEach((f) => (f.oninput = () => draw()));
   canvas.onpointerdown = (e) => {
     start = point(e);
@@ -84,17 +91,23 @@ export async function editImage(host, asset, options, { esc, url, save }) {
       message = dialog.querySelector('output');
     message.textContent = '';
     if (action === 'close') return dialog.close();
+    if (action === 'locate') {
+      const label = labels[Number(button.dataset.i)];
+      dialog.querySelector('[name=copy]').value = label.text;
+      return draw(label.box);
+    }
     if (action === 'undo') {
       if (history.length) {
-        [frame, refs] = history.pop();
+        [frame, refs, labels] = history.pop();
         all();
+        showLabels();
       }
       return;
     }
     button.disabled = true;
     try {
       if (action === 'save') {
-        await save(frame.toDataURL('image/png').split(',')[1], refs);
+        await save(frame.toDataURL('image/png').split(',')[1], refs, labels);
         dialog.close();
         return;
       }
@@ -105,16 +118,27 @@ export async function editImage(host, asset, options, { esc, url, save }) {
         c = next.getContext('2d');
       next.width = action === 'crop' ? w : action === 'rotate' ? frame.height : frame.width;
       next.height = action === 'crop' ? h : action === 'rotate' ? frame.width : frame.height;
-      let layer;
+      let layer, nextLabels = labels;
       if (action === 'rotate') {
         c.translate(next.width, 0);
         c.rotate(Math.PI / 2);
         c.drawImage(frame, 0, 0);
-      } else if (action === 'crop') c.drawImage(frame, x, y, w, h, 0, 0, w, h);
-      else {
+        nextLabels = labels.map(({text, box:[a,b,u,v]}) =>
+          ({text, box:[frame.height-b-v,a,v,u]}));
+      } else if (action === 'crop') {
+        c.drawImage(frame, x, y, w, h, 0, 0, w, h);
+        nextLabels = labels.flatMap(({text, box:[a,b,u,v]}) => {
+          const left=Math.max(a,x), top=Math.max(b,y),
+            width=Math.min(a+u,x+w)-left, height=Math.min(b+v,y+h)-top;
+          return width>0 && height>0 ? [{text,box:[left-x,top-y,width,height]}] : [];
+        });
+      } else {
         c.drawImage(frame, 0, 0);
         c.fillStyle = dialog.querySelector('[type=color]').value;
-        if (action === 'fill') c.fillRect(x, y, w, h);
+        if (action === 'fill') {
+          c.fillRect(x, y, w, h);
+          nextLabels = labels.filter(({box:[a,b,u,v]}) => a<x || b<y || a+u>x+w || b+v>y+h);
+        }
         if (action === 'overlay') {
           layer = dialog.querySelector('select').value;
           const im = await image(layer),
@@ -126,6 +150,13 @@ export async function editImage(host, asset, options, { esc, url, save }) {
             im.width * scale,
             im.height * scale,
           );
+          const overlay = options.find(a => a.id===layer);
+          const left=x+(w-im.width*scale)/2, top=y+(h-im.height*scale)/2;
+          nextLabels = labels.concat((overlay?.details.labels || []).map(({text, box:[a,b,u,v]}) => {
+            const l=Math.floor(left+a*scale), t=Math.floor(top+b*scale);
+            return {text,box:[l,t,Math.min(x+w,Math.ceil(left+(a+u)*scale))-l,
+              Math.min(y+h,Math.ceil(top+(b+v)*scale))-t]};
+          }));
         }
         if (action === 'type') {
           const str = dialog.querySelector('[name=copy]').value.trim();
@@ -137,9 +168,13 @@ export async function editImage(host, asset, options, { esc, url, save }) {
           c.textAlign = 'center';
           c.textBaseline = 'middle';
           c.fillText(str, x + w / 2, y + h / 2);
+          nextLabels = [...labels, {text:str, box:[x,y,w,h]}];
         }
       }
-      history.push([frame, refs]);
+      if (nextLabels.length > 100) throw Error('单图最多保留 100 段排字，请先核对选区');
+      history.push([frame, refs, labels]);
+      labels = nextLabels;
+      showLabels();
       while (history.length > 1 && history.reduce((s, [f]) => s + f.width * f.height, 0) > 24000000)
         history.shift();
       frame = next;

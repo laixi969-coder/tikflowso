@@ -18,15 +18,37 @@ const status = '<p role="status"></p>';
 const github = "https://github.com/laixi969-coder/tikflowso";
 const number = value => value == null ? "—" : new Intl.NumberFormat(localeTag(), {maximumFractionDigits:2}).format(value);
 
+export function marketCheckLines(data) {
+  if (!data.market_checks) return [t("市场对账信息暂不可用","Market checks unavailable")];
+  const checks = data.market_checks;
+  const labels = {matched:t("相符","matched"),missing:t("缺交","missing"),
+    mismatch:t("有差异","mismatch"),unverified:t("未核验","unverified")};
+  const lines = [];
+  for (const [key,label,coverage] of [["current",t("本期","Current"),data.coverage],["previous",t("上期","Previous"),data.previous_coverage]]) {
+    const r = checks[key];
+    const status = Object.entries(r.counts).filter(([,count])=>count)
+      .map(([state,count])=>labels[state]+" "+count+t(" 天","d")).join(" · ");
+    lines.push([label+" "+r.since+" – "+r.until,t("商品覆盖","Product days")+" "+coverage.gmv+"/"+data.days,
+      t("全市场对账","Market-wide checks")+" · "+status].join("　"));
+    if (r.exceptions.length) lines.push(r.exceptions.map(day=>day.date+" "+labels[day.status]).join(" · "));
+  }
+  if (Object.values(checks).some(r=>r.exceptions.length))
+    lines.unshift(t("已入库金额变化可能受漏报或修订影响。先核对异常日。","Recorded GMV changes may reflect missing or revised data. Check the flagged dates."));
+  return lines;
+}
+
 export function downloadMarketReport(data) {
   const metrics = {gmv:t("商品成交额","Product GMV")+" ("+data.currency+")",sales:t("商品销量","Product units sold"),
     views:t("视频与直播观看次数","Video and live views"),creators:t("达人数量","Creators")};
   const covered = t("覆盖天数","Days covered");
   const lines = [t("tikflowso 市场报告","tikflowso market report"),[data.market,data.currency,data.start_date+" — "+data.date].join(" · "),
     t("数据来源","Source")+"  "+data.source+(data.source==="demo" ? " · "+t("合成演示数据","Synthetic demo data") : ""),
-    t("品类","Category")+"  "+(data.category||t("全部品类","All categories")),""];
+    t("品类","Category")+"  "+(data.category||t("全部品类","All categories")),"",...marketCheckLines(data),""];
+  lines.push(t("已入库金额变化","Change in recorded GMV")+"  "+(data.changes?.gmv==null?"—":number(data.changes.gmv)+"%"));
   for (const [key,label] of Object.entries(metrics)) {
-    lines.push(label+"  "+number(data.metrics[key+"_exact"] ?? data.metrics[key])+"    "+covered+" "+data.coverage[key]+"/"+data.days);
+    const values = (metrics,coverage)=>number(metrics[key+"_exact"] ?? metrics[key])+"    "+covered+" "+coverage[key]+"/"+data.days;
+    lines.push(label+"  "+t("本期","Current")+" "+values(data.metrics,data.coverage)+
+      (data.previous_metrics?"    "+t("上期","Previous")+" "+values(data.previous_metrics,data.previous_coverage):""));
   }
   if (data.trend.length) {
     lines.push("",[t("日期","Date"),metrics.gmv,metrics.sales,metrics.views].join("\t"));
@@ -79,7 +101,7 @@ function sectionBody(section,scope,category) {
     dates.setUTCDate(dates.getUTCDate()-Number(scope.days)+1);
     const from = dates.toISOString().slice(0,10);
     return paragraph([scope.market,scope.source,from+" — "+scope.date,category||t("全部品类","All categories")].join(" · "))+
-      paragraph(t("报告列出当前期间的成交额、销量、观看次数和达人数，并附各指标覆盖天数和逐日记录。","The report includes GMV, units sold, views and creators, with coverage counts and daily records for the selected window."))+
+      paragraph(t("报告列出两期指标和覆盖天数、全市场对账结果、异常日期及本期逐日记录。","The report includes both periods’ metrics, coverage, market-wide checks, flagged dates and the current daily records."))+
       '<div class="tf-inline">'+to(t("打开此期间的市场看板","Open dashboard for this period"),"dashboard",category?{category}:{})+
       '<button type="button" class="btn primary" data-resource-report>'+esc(t("下载市场报告","Download market report"))+'</button></div>'+status;
   }

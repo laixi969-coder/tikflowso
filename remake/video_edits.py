@@ -6,7 +6,7 @@ from pathlib import Path
 import tempfile
 import zipfile
 
-from . import media
+from . import media, quality
 from .store import dumps
 
 
@@ -68,12 +68,13 @@ def timestamp(ms):
     return f"{hours:02}:{minutes:02}:{seconds:02},{ms:03}"
 
 
-def captions(rows, duration):
+def captions(rows, duration, shots=()):
     if not isinstance(rows, list) or len(rows) > 300:
         raise ValueError("字幕最多 300 条")
     out = []
     last = 0
-    for row in rows:
+    edges = [round(t*1000/24) for t in media.timeline(s["seconds"] for s in shots)]
+    for i, row in enumerate(rows, 1):
         if not isinstance(row, dict) or not isinstance(row.get("text"), str) or len(row["text"]) > 500:
             raise ValueError("请检查字幕内容")
         text = " ".join(row["text"].split())
@@ -85,6 +86,12 @@ def captions(rows, duration):
         start, end = round(start * 1000), round(end * 1000)
         if not last <= start < end:
             raise ValueError("字幕时间须按顺序且不能重叠")
+        label = f"第 {i} 条字幕"
+        quality.check_length(text, (end-start)/1000, label, caption=True)
+        dialogue = " ".join(s.get("dialogue", "") for j,s in enumerate(shots)
+                            if edges[j] < end and edges[j+1] > start)
+        if dialogue:
+            quality.check_caption(dialogue, text, label)
         last = end
         out.append(f"{len(out) + 1}\n{timestamp(start)} --> {timestamp(end)}\n{text}\n")
     return "\n".join(out)
@@ -139,7 +146,7 @@ def deliver(project, ident, args):
             )
             src = target
         meta = probe(src, "mov")
-        subtitle = captions(args.get("captions", []), meta["seconds"])
+        subtitle = captions(args.get("captions", []), meta["seconds"], work["shots"])
         cover = folder / "cover.jpg"
         media.ff("-i", src, "-frames:v", "1", "-q:v", "2", cover)
         output = io.BytesIO()
@@ -158,6 +165,8 @@ def deliver(project, ident, args):
                         **meta,
                         "mode": "本地预览" if demo else "AI 生成",
                         "shots": len(work["shots"]),
+                        "language": work.get("language"),
+                        "frame_edges": work["frame_edges"],
                         "logo": bool(args.get("logo")),
                         "subtitles": bool(subtitle),
                     }

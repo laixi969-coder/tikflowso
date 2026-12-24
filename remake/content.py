@@ -8,6 +8,7 @@ import zipfile
 from urllib.parse import urlsplit
 
 import model_spend
+import privacy
 import workspace as ws
 from . import (
     content_jobs as jobs,
@@ -15,6 +16,7 @@ from . import (
     content_store as store,
     network,
     platforms,
+    quality,
     routes,
     works,
 )
@@ -22,6 +24,11 @@ from .store import dumps, uid
 
 ROOT = "/api/content-remakes"
 EXT = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "video/mp4": "mp4"}
+
+
+def hide_private_links(record):
+    for k in ("script_chat", "script_turn", "script_revision"):
+        record.pop(k, None)
 
 
 def inventory(db, user):
@@ -41,7 +48,21 @@ def inventory(db, user):
         "SELECT id FROM content_assets WHERE owner=? ORDER BY created DESC,rowid DESC", (owner,)
     ):
         try:
-            assets.append(store.authorize(db, owner, row["id"]))
+            asset = store.authorize(db, owner, row["id"])
+            if asset["actor"] != user["id"]:
+                hide_private_links(asset["details"])
+            asset["details"].pop("reviewer", None)
+            if "note" in asset["details"]:
+                asset["details"]["note"] = privacy.scrub(asset["details"]["note"])
+            asset["reviews"] = [
+                {**dict(r), "mine": bool(r["mine"]), "checks": json.loads(r["checks"])}
+                for r in db.execute(
+                    """SELECT reviewed,action,reason,checks,note,actor=? AS mine FROM content_reviews
+                       WHERE asset=? AND owner=? ORDER BY reviewed DESC,rowid DESC LIMIT 5""",
+                    (user["id"], asset["id"], owner),
+                )
+            ]
+            assets.append(asset)
         except (LookupError, ws.RequestError, ValueError):
             a = store.lookup(db, owner, row["id"])
             assets.append(
@@ -92,17 +113,55 @@ def inventory(db, user):
     }
 
 
-def archive(db, user, data):
+def delivery(db, user, data, *, review=False):
     ids = data.get("ids")
     if not isinstance(ids, list) or not 1 <= len(ids) <= 40:
         raise ValueError("请选择 1 至 40 项")
+    owner = ws.workspace(user)
+    market = store.text(data, "market", 16)
+    language = store.text(data, "language", 16)
+    if language:
+        quality.language(language)
+    assets = [store.authorize(db, owner, ident, market=market, purpose="export") for ident in ids]
+    copy = [store.text(data, k, 10000) for k in ("title", "body", "tags")]
+    if not review and not any(copy) and not data.get("review"):
+        return assets, copy
+    plan = store.text(data, "plan", 150)
+    if not plan or not market:
+        raise ws.RequestError(409, "请先确认方案名称、目标市场及交付文案")
+    versions = [[a["id"], a["digest"], a["details"].get("review_id")] for a in assets]
+    digest = hashlib.sha256(dumps([market, language, plan, versions, copy]).encode()).hexdigest()
+    if review:
+        checks = data.get("checks")
+        if not isinstance(checks, dict) or not all(checks.get(k) is True for k in ("copy", "order")):
+            raise ValueError("请核对标题、正文、标签中的价格规格及交付顺序")
+        fields = [("所选 SKU", " ".join(a["sku"] for a in assets)),
+                  *zip(("标题", "正文", "标签"), copy)]
+        for page_no, a in enumerate(assets, 1):
+            for label in a["details"].get("labels", []):
+                x, y = label["box"][:2]
+                fields.append((f"第 {page_no} 页排字（左 {x}，上 {y}）", label["text"]))
+        quality.consistent(fields)
+        token = db.execute(
+            """INSERT INTO content_delivery_reviews VALUES(?,?,?,?,?,?)
+               ON CONFLICT(owner,actor,digest) DO UPDATE SET reviewed=excluded.reviewed RETURNING id""",
+            (uid(), owner, user["id"], digest, dumps({"copy": True, "order": True}), ws.now()),
+        ).fetchone()[0]
+        return {"review": token}
+    if not db.execute(
+        "SELECT 1 FROM content_delivery_reviews WHERE id=? AND owner=? AND actor=? AND digest=?",
+        (store.text(data, "review", 64), owner, user["id"], digest),
+    ).fetchone():
+        raise ws.RequestError(409, "方案、文案或素材版本未通过当前审核，请重新核对后下载")
+    return assets, copy
+
+
+def archive(db, user, data):
+    assets, copy = delivery(db, user, data)
     buf = io.BytesIO()
     manifest = []
     with zipfile.ZipFile(buf, "w") as z:
-        for i, ident in enumerate(ids, 1):
-            a = store.authorize(
-                db, ws.workspace(user), ident, market=store.text(data, "market", 16), purpose="export"
-            )
+        for i, a in enumerate(assets, 1):
             raw = store.content(db, a)
             if buf.tell() + len(raw) > 100 * 1024 * 1024:
                 raise ValueError("整包最多 100 MiB，请分批下载")
@@ -116,7 +175,8 @@ def archive(db, user, data):
                     "sku": a["sku"],
                     **{
                         k: a["details"][k]
-                        for k in ("platform", "product", "scene", "width", "height", "seconds", "fps", "ai")
+                        for k in ("platform", "product", "scene", "width", "height", "seconds", "fps", "ai",
+                                  "date", "days", "language")
                         if k in a["details"]
                     },
                 }
@@ -130,9 +190,9 @@ def archive(db, user, data):
                 z.writestr(still, picture)
                 manifest[-1]["paired_still"] = still
                 manifest[-1]["still_sha256"] = parent["digest"]
-            db.execute("UPDATE content_assets SET exported=COALESCE(exported,?) WHERE id=?", (ws.now(), ident))
+            db.execute("UPDATE content_assets SET exported=COALESCE(exported,?) WHERE id=?", (ws.now(), a["id"]))
         z.writestr("manifest.json", dumps(manifest))
-        z.writestr("copy.txt", "\n\n".join(store.text(data, k, 10000) for k in ("title", "body", "tags")))
+        z.writestr("copy.txt", "\n\n".join(copy))
     return buf.getvalue()
 
 
@@ -169,6 +229,8 @@ def read(db, user, path, params):
         data = json.loads(row["data"])
         if data.get("source"):
             ws.check_source(db, user, data["source"])
+        if row["actor"] != user["id"]:
+            hide_private_links(data)
         return {**dict(row), "data": data}
     if path == "match":
         matches = db.execute(
@@ -276,6 +338,29 @@ def write(db, user, path, data):
             platform=store.text(data, "platform", 48),
             source=store.text(data, "source", 160),
         )
+        if parents:
+            base = store.authorize(db, owner, parents[0], purpose="use")
+            if ((base["sku"] and base["sku"] != store.text(data, "sku", 80)) or
+                    any(base["details"].get(k) and base["details"][k] != details[k] for k in ("product","source"))):
+                raise ValueError("编辑版须沿用原商品、SKU 和研究来源")
+            # Editing preserves the research window. Private script links stay with their author.
+            research = store.research_fields(base["details"])
+            if base["actor"] != user["id"]:
+                hide_private_links(research)
+            details.update(research)
+            labels = data.get("labels", [])
+            if not isinstance(labels, list) or len(labels) > 100:
+                raise ValueError("单图最多保留 100 段排字")
+            details["labels"] = []
+            for label in labels:
+                box = label.get("box") if isinstance(label, dict) else None
+                if (not isinstance(box, list) or len(box) != 4 or any(type(i) is not int for i in box)
+                        or min(box[:2]) < 0 or min(box[2:]) < 1 or box[0]+box[2] > picture[2]["width"]
+                        or box[1]+box[3] > picture[2]["height"]):
+                    raise ValueError("排字位置超出图片范围")
+                details["labels"].append({"text":ws.ident(label.get("text"),150), "box":box})
+            quality.consistent([("商品 SKU", base["sku"]),
+                                *((f"第 {i} 段排字", label["text"]) for i,label in enumerate(details["labels"], 1))])
         if details["source"]:
             ws.check_source(db, user, details["source"])
         return store.save_asset(
@@ -292,6 +377,8 @@ def write(db, user, path, data):
         if not db.execute("SELECT changes()").fetchone()[0]:
             raise ws.RequestError(409, "草稿已更新，请刷新")
         return {"ok": True}
+    if path == "review-delivery":
+        return delivery(db, user, data, review=True)
     if path == "review":
         ident = ws.ident(data.get("id"))
         action = data.get("action")
@@ -306,12 +393,30 @@ def write(db, user, path, data):
                 db.execute("UPDATE content_assets SET rights='revoked' WHERE id=?", (ident,))
         elif action in ("approved", "adopted", "rejected"):
             store.authorize(db, owner, ident, purpose="export" if action == "adopted" else "view")
-            if data.get("checked") is not True:
-                raise ValueError("请先核验商品和使用范围")
+            required = ["product", "brand", "rights"]
+            if a["mime"] == "video/mp4":
+                required.append("motion")
+            checks = data.get("checks", {})
+            if not isinstance(checks, dict):
+                raise ValueError("质检记录无效")
+            result = {k: checks.get(k) is True for k in required}
+            if action != "rejected" and (data.get("checked") is not True or not all(result.values())):
+                raise ValueError("请逐项核验商品、品牌、使用范围和视频画面")
+            reason = data.get("reason", "other") if action == "rejected" else None
+            if action == "rejected" and reason not in ("mismatch", "unverified", "other"):
+                raise ValueError("请选择退回原因")
+            review_id, reviewed = uid(), ws.now()
+            note = privacy.scrub(store.text(data, "note", 500))
             db.execute(
-                """UPDATE content_assets SET state=?,details=json_set(details,'$.reviewer',?,'$.reviewed_at',?,'$.note',?)
+                """INSERT INTO content_reviews(id,asset,owner,actor,reviewed,action,reason,checks,note,digest)
+                   VALUES(?,?,?,?,?,?,?,?,?,?)""",
+                (review_id, ident, owner, user["id"], reviewed, action, reason, dumps(result), note, a["digest"]),
+            )
+            db.execute(
+                """UPDATE content_assets SET state=?,details=json_set(details,'$.reviewer',?,'$.reviewed_at',?,
+                   '$.note',?,'$.checks',json(?),'$.review_id',?)
                 WHERE id=?""",
-                (action, user["id"], ws.now(), store.text(data, "note", 500), ident),
+                (action, user["id"], reviewed, note, dumps(result), review_id, ident),
             )
         else:
             raise ValueError("未知审核状态")

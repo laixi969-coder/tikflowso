@@ -4,6 +4,7 @@ import math
 import re
 import shutil
 import subprocess
+from decimal import Decimal, ROUND_HALF_UP
 
 MAX_BYTES = 25 * 1024 * 1024
 MAX_DURATION = 180
@@ -172,27 +173,44 @@ def demo_clip(folder, frame, seconds, index):
     return mp4.read_bytes()
 
 
+def timeline(seconds):
+    """Round cumulative cuts once. Every consumer uses the same 24 fps frame edges."""
+    edges = [0]
+    elapsed = Decimal(0)
+    for length in seconds:
+        elapsed += Decimal(str(length))
+        edges.append(int((elapsed * 24).to_integral_value(rounding=ROUND_HALF_UP)))
+    return edges
+
+
 def assemble(folder, clips, seconds, sound):
     names = []
-    for i, (blob, length) in enumerate(zip(clips, seconds)):
-        src, dst = folder / f'raw-{i}.mp4', folder / f'cut-{i}.mp4'
+    edges = timeline(seconds)
+    for i, (blob, length) in enumerate(zip(clips, seconds, strict=True)):
+        frames = edges[i+1] - edges[i]
+        src, dst = folder / f'raw-{i}.mp4', folder / f'cut-{i}.mov'
         src.write_bytes(blob)
         duration, has_audio = movie(src, max_duration=30, min_duration=.20)
         if duration < length - .4:
             raise ValueError(f'第 {i+1} 镜返回的视频过短，请重新生成该镜头')
         if sound and not has_audio:
             raise ValueError(f'第 {i+1} 镜缺少要求的音轨，请检查视频模型')
-        audio = ['-map', '0:a:0', '-af', 'apad', '-c:a', 'aac', '-ar', '48000', '-ac', '2'] if sound else ['-an']
-        ff('-protocol_whitelist', 'file', '-f', 'mov', '-i', src, '-map', '0:v:0', '-t', str(length), '-vf',
-           VERTICAL + ',tpad=stop_mode=clone:stop_duration=0.4', *ENCODE, '-crf', '22',
+        # A 48 kHz track has 2,000 samples per frame. Encode AAC once at the
+        # end so encoder padding does not accumulate at every shot boundary.
+        audio = ['-map', '0:a:0', '-af', f'aresample=48000,apad,atrim=end_sample={frames*2000},asetpts=PTS-STARTPTS',
+                 '-c:a', 'pcm_s16le', '-ac', '2'] if sound else ['-an']
+        ff('-protocol_whitelist', 'file', '-f', 'mov', '-i', src, '-map', '0:v:0', '-vf',
+           VERTICAL + f',tpad=stop_mode=clone:stop=12,trim=end_frame={frames},setpts=PTS-STARTPTS', *ENCODE, '-crf', '22',
            '-maxrate', '2200k', '-bufsize', '4400k', *audio, dst)
         names.append("file '" + dst.name + "'")
+        names.append(f'duration {frames/24:.8f}')
     listing = folder / 'cuts.txt'
     listing.write_text('\n'.join(names))
     out = folder / 'final.mp4'
-    ff('-f', 'concat', '-safe', '1', '-protocol_whitelist', 'file', '-i', listing, '-c', 'copy',
+    ff('-f', 'concat', '-safe', '1', '-protocol_whitelist', 'file', '-i', listing, '-c:v', 'copy',
+       *(['-c:a','aac'] if sound else ['-an']),
        '-movflags', '+faststart', out)
     actual, has_audio = movie(out, max_duration=sum(seconds)+1, min_duration=.20)
-    if not math.isclose(actual, sum(seconds), abs_tol=.5) or sound != has_audio:
+    if not math.isclose(actual, sum(seconds), abs_tol=1/24) or sound != has_audio:
         raise ValueError('成片时长或音轨校验失败')
     return bounded_file(out, 40*1024*1024)

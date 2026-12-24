@@ -34,9 +34,11 @@ def init(db):
     """)
     if "decision_at" not in {r[1] for r in db.execute("PRAGMA table_info(research_runs)")}:
         db.execute("ALTER TABLE research_runs ADD COLUMN decision_at INTEGER")
+    if "first_empty" not in {r[1] for r in db.execute("PRAGMA table_info(research_runs)")}:
+        db.execute("ALTER TABLE research_runs ADD COLUMN first_empty INTEGER")
 
 
-def record(db,owner,scope,action,item="",moment=None):
+def record(db,owner,scope,action,item="",moment=None,*,empty=False):
     stamp=int(time.time()) if moment is None else moment
     day=datetime.fromtimestamp(stamp,timezone.utc).date().isoformat()
     event_day=day
@@ -46,7 +48,8 @@ def record(db,owner,scope,action,item="",moment=None):
     if action in ("list","detail"):
         db.execute("INSERT OR IGNORE INTO research_days VALUES(?,?,?)",(owner,cohort,day))
     if action=="list":
-        db.execute("INSERT OR IGNORE INTO research_runs(owner,source,market,cutoff,days,day,started) VALUES(?,?,?,?,?,?,?)",(*window,day,stamp))
+        db.execute("INSERT OR IGNORE INTO research_runs(owner,source,market,cutoff,days,day,started,first_empty) VALUES(?,?,?,?,?,?,?,?)",
+                   (*window,day,stamp,int(empty)))
         return
     eligible=match_window+" AND (day=? OR started BETWEEN ? AND ?)"
     args=(*window,day,stamp-300,stamp)
@@ -113,18 +116,20 @@ def weekly(db,as_of=None,*,billing_enabled=False):
             AND (source='demo')=? GROUP BY owner""",(stop_stamp,cohort=="demo"))
         completed=sum(stamp>=first_stamp for owner,stamp in first if owner in days)
         repeat=sum(n>=2 for n in days.values())
-        new_starts,within_five,decided=db.execute("""WITH first_visits AS (
-            SELECT owner,MIN(started) AS first_start,MIN(decision_at) AS first_decision,
-                   MIN(CASE WHEN finished < ? THEN finished END) AS first_finish
-            FROM research_runs WHERE (source='demo')=? AND started<? GROUP BY owner
+        new_starts,within_five,decided,first_empty=db.execute("""WITH first_visits AS (
+            SELECT owner,started AS first_start,first_empty AS empty,
+                   ROW_NUMBER() OVER (PARTITION BY owner ORDER BY started,source,market,cutoff,days) AS position,
+                   MIN(decision_at) OVER (PARTITION BY owner) AS first_decision,
+                   MIN(CASE WHEN finished < ? THEN finished END) OVER (PARTITION BY owner) AS first_finish
+            FROM research_runs WHERE (source='demo')=? AND started<?
         ) SELECT COUNT(*),COUNT(CASE WHEN first_finish-first_start BETWEEN 0 AND 300 THEN 1 END),
-            COUNT(CASE WHEN first_decision-first_start BETWEEN 0 AND 300 THEN 1 END)
-          FROM first_visits WHERE first_start>=? AND first_start<?""",
+            COUNT(CASE WHEN first_decision-first_start BETWEEN 0 AND 300 THEN 1 END),SUM(empty)
+          FROM first_visits WHERE position=1 AND first_start>=? AND first_start<?""",
           (stop_stamp+300,cohort=="demo",stop_stamp+300,first_stamp,stop_stamp)).fetchone()
         def share(n):
             return round(n/len(days)*100,2) if days else None
         rows.append({"cohort":cohort,"active":len(days),"first_completed":completed,"first_completed_pct":share(completed),
-                     "repeat_days":repeat,"repeat_pct":share(repeat),"first_starts":new_starts,
+                     "repeat_days":repeat,"repeat_pct":share(repeat),"first_starts":new_starts,"first_empty":first_empty,
                      "within_300s":within_five,"within_300s_pct":round(100*within_five/new_starts,2) if new_starts else None})
         durations=[r[0] for r in db.execute("""SELECT MIN(decision_at)-MIN(started) FROM research_runs
             WHERE (source='demo')=? AND started<? GROUP BY owner
@@ -132,8 +137,9 @@ def weekly(db,as_of=None,*,billing_enabled=False):
         outcomes.append({"cohort":cohort,"starts":new_starts,"decided":decided,
                          "median_seconds":median(durations) if durations else None,
                          **decision_outcomes(db,cohort,first_stamp,stop_stamp,now)})
+    costs=production(db,first_stamp,stop_stamp)
     return {"start":start.isoformat(),"end":end.isoformat(),"items":rows,"outcomes":outcomes,
-            "production":production(db,first_stamp,stop_stamp),
+            "production":costs,"quality":quality(db,first_stamp,stop_stamp,now,costs),
             "entries":entries(db,first_stamp,stop_stamp),
             "creation":creation(db,first_stamp,stop_stamp,billing_enabled)}
 
@@ -162,6 +168,47 @@ def decision_outcomes(db,cohort,start,stop,now):
     return {"owners":owners,"mature":int(mature),"reviewed":int(reviewed),"submitted":int(created)}
 
 
+def quality(db,start,stop,now,costs):
+    reviews = {}
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='assistant_drafts'").fetchone():
+        for source,total,ready in db.execute("""
+                WITH graded AS (
+                    SELECT turn,MIN(created) AS reviewed,MAX(shootable) AS ready
+                    FROM assistant_drafts WHERE shootable IS NOT NULL GROUP BY turn
+                )
+                SELECT CASE json_extract(t.scope,'$.source') WHEN 'demo' THEN 'demo' ELSE 'imported' END,
+                       COUNT(*),SUM(ready)
+                FROM graded g JOIN assistant_turns t ON t.id=g.turn
+                WHERE g.reviewed>=? AND g.reviewed<? GROUP BY 1""",(start,stop)):
+            reviews[source]=(total,ready)
+    groups = {key:dict(cohort=key,graded=total,shootable=ready,mature=0,delivered=0)
+              for key,(total,ready) in reviews.items()}
+    for source,total,ready in db.execute("""
+            SELECT CASE json_extract(j.spec,'$.source') WHEN 'demo' THEN 'demo' WHEN '' THEN 'other' ELSE 'imported' END,
+                COUNT(*),COUNT(DISTINCT CASE WHEN m.state IN ('approved','adopted')
+                          AND m.exported BETWEEN j.created AND j.created+86400 THEN m.id END)
+            FROM content_jobs j LEFT JOIN content_assets m ON m.owner=j.owner AND m.id=j.output
+            WHERE j.created>=? AND j.created<? AND j.created+86400<=?
+              AND json_extract(j.spec,'$.kind') IN ('still','motion') GROUP BY 1""",(start,stop,now)):
+        group=groups.setdefault(source,dict(cohort=source,graded=0,shootable=0))
+        group.update(mature=total,delivered=ready)
+    for cost in costs:
+        group=groups.setdefault(cost["cohort"],dict(cohort=cost["cohort"],graded=0,shootable=0,mature=0,delivered=0))
+        count=cost["qualified"]
+        group.update(qualified=count,delivery_cost=(cost["charged_micros"]+count//2)//count if count and not cost["unsettled"] else None)
+    for source,wrong,unknown,adopted in db.execute("""
+            SELECT CASE COALESCE(json_extract(a.details,'$.source'),'') WHEN 'demo' THEN 'demo'
+                     WHEN '' THEN 'other' ELSE 'imported' END,
+                   COUNT(DISTINCT CASE WHEN r.reason='mismatch' THEN r.asset END),
+                   COUNT(DISTINCT CASE WHEN r.reason='unverified' THEN r.asset END),
+                   COUNT(DISTINCT CASE WHEN r.action='adopted' THEN r.asset END)
+            FROM content_reviews r JOIN content_assets a ON r.owner=a.owner AND r.asset=a.id
+            WHERE r.reviewed>=? AND r.reviewed<? GROUP BY 1""",(start,stop)):
+        group=groups.setdefault(source,dict(cohort=source,graded=0,shootable=0,mature=0,delivered=0))
+        group.update(mismatch=wrong,unverified=unknown,adopted=adopted)
+    return list(groups.values())
+
+
 def production(db,start,stop):
     """Attribute all attempts to the submit week. Never mistake a reservation for metered spend."""
     rows=db.execute("""
@@ -183,14 +230,15 @@ def production(db,start,stop):
         )
         SELECT cohort,COUNT(*),SUM(charged),SUM(incomplete),
           COUNT(DISTINCT CASE WHEN m.state IN ('approved','adopted') THEN m.id END),
-          COUNT(DISTINCT CASE WHEN m.exported IS NOT NULL THEN m.id END)
+          COUNT(DISTINCT CASE WHEN m.exported IS NOT NULL THEN m.id END),
+          COUNT(DISTINCT CASE WHEN m.exported IS NOT NULL AND m.state IN ('approved','adopted') THEN m.id END)
         FROM costs LEFT JOIN content_assets m ON m.id=costs.output AND m.owner=costs.owner
         GROUP BY cohort ORDER BY cohort
     """,(start,stop))
     return [{"cohort":cohort,"jobs":jobs,"charged_micros":charged,"unsettled":unknown,
-             "approved":approved,"exported":exported,
+             "approved":approved,"exported":exported,"qualified":qualified,
              "unit_micros":(charged+approved//2)//approved if approved and not unknown else None}
-            for cohort,jobs,charged,unknown,approved,exported in rows]
+            for cohort,jobs,charged,unknown,approved,exported,qualified in rows]
 
 
 def entries(db,start,stop):

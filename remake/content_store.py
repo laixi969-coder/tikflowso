@@ -18,6 +18,15 @@ CREATE TABLE IF NOT EXISTS content_assets(
  parents TEXT NOT NULL, created INTEGER NOT NULL, exported INTEGER,
  FOREIGN KEY(owner,digest) REFERENCES content_blobs(owner,digest));
 CREATE INDEX IF NOT EXISTS content_inventory ON content_assets(owner,created);
+CREATE TABLE IF NOT EXISTS content_reviews(
+ id TEXT PRIMARY KEY, asset TEXT NOT NULL REFERENCES content_assets(id) ON DELETE CASCADE,
+ owner INTEGER NOT NULL, actor INTEGER NOT NULL, reviewed INTEGER NOT NULL,
+ action TEXT NOT NULL CHECK(action IN ('approved','adopted','rejected')),
+ reason TEXT, checks TEXT NOT NULL, note TEXT NOT NULL, digest TEXT NOT NULL,
+ CHECK((action='rejected' AND reason IS NOT NULL AND reason IN ('mismatch','unverified','other'))
+    OR (action!='rejected' AND reason IS NULL)));
+CREATE INDEX IF NOT EXISTS content_asset_reviews ON content_reviews(asset,reviewed);
+CREATE INDEX IF NOT EXISTS content_review_period ON content_reviews(reviewed,owner);
 CREATE TABLE IF NOT EXISTS content_drafts(
  id TEXT PRIMARY KEY, owner INTEGER NOT NULL, actor INTEGER NOT NULL, revision INTEGER NOT NULL,
  title TEXT NOT NULL, data TEXT NOT NULL, updated INTEGER NOT NULL);
@@ -33,6 +42,10 @@ CREATE TABLE IF NOT EXISTS content_jobs(
 CREATE INDEX IF NOT EXISTS content_queue ON content_jobs(state,created);
 CREATE INDEX IF NOT EXISTS content_by_date ON content_jobs(created);
 CREATE INDEX IF NOT EXISTS content_history ON content_jobs(owner,created);
+CREATE TABLE IF NOT EXISTS content_delivery_reviews(
+ id TEXT PRIMARY KEY, owner INTEGER NOT NULL, actor INTEGER NOT NULL,
+ digest TEXT NOT NULL, checks TEXT NOT NULL, reviewed INTEGER NOT NULL,
+ UNIQUE(owner,actor,digest));
 """
 
 
@@ -66,8 +79,17 @@ def erase(db, actor):
             (n, owner, period),
         )
     owners = {r[0] for r in db.execute("SELECT owner FROM content_assets WHERE actor=?", (actor,))}
+    # Older backups may predate review history, and journal replay can run
+    # before foreign-key enforcement is enabled on the restore connection.
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='content_reviews'").fetchone():
+        db.execute("""DELETE FROM content_reviews WHERE owner=? OR actor=? OR asset IN
+                      (SELECT id FROM content_assets WHERE actor=?)""", (actor, actor, actor))
+    db.execute("""UPDATE content_assets SET details=json_remove(details,'$.reviewer','$.note',
+                  '$.reviewed_at','$.checks','$.review_id') WHERE json_extract(details,'$.reviewer')=?""", (actor,))
     for table in ("content_assets", "content_jobs", "content_drafts", "content_quotes", "content_imports"):
         db.execute(f"DELETE FROM {table} WHERE owner=? OR actor=?", (actor, actor))
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='content_delivery_reviews'").fetchone():
+        db.execute("DELETE FROM content_delivery_reviews WHERE owner=? OR actor=?", (actor, actor))
     for owner in owners | {actor}:
         cleanup(db, owner)
 
@@ -77,6 +99,30 @@ def text(data, field, limit=150, default=""):
     if not isinstance(value, str) or len(value) > limit:
         raise ValueError(f"{field} 格式无效或超长")
     return value.strip()
+
+
+def research_fields(record):
+    """Only pass references, never a private chat or decision text, to a production record."""
+    fields = {}
+    if record.get("date") or record.get("days") is not None:
+        end = text(record, "date", 10)
+        days = record.get("days")
+        if (not end or date.fromisoformat(end).isoformat() != end or
+                type(days) is not int or not 1 <= days <= 366):
+            raise ValueError("请提供有效的研究截止日和 1–366 天的研究周期")
+        fields.update(date=end, days=days)
+    for key in ("decision_id", "script_chat", "script_revision"):
+        n = record.get(key)
+        if n is not None:
+            if type(n) is not int or not 0 < n < 2**63:
+                raise ValueError("研究记录或脚本版本无效")
+            fields[key] = n
+    for key in ("decision_version", "script_turn", "language"):
+        if record.get(key) is not None and (value := text(record, key, 160)):
+            fields[key] = value
+    if "language" in fields and fields["language"] not in ("zh-CN", "en-US"):
+        raise ValueError("请选择支持的制作语言")
+    return fields
 
 
 def today():
@@ -144,6 +190,7 @@ def save_asset(db, user, record, media, *, details=None, parents=(), reviewed=Fa
         raise ValueError("授权日期已失效")
     parents = list(dict.fromkeys(parents))
     details = dict(details or {})
+    details.update(research_fields(record))
     for parent in parents:
         original = authorize(db, owner, parent, market, "use")
         if original["rights"] != "export":
@@ -184,15 +231,16 @@ def save_draft(db, user, data):
     plan = data.get("data")
     if not isinstance(plan, dict) or len(dumps(plan).encode()) > 128 * 1024:
         raise ValueError("草稿无效或过大")
+    research_fields(plan)
     title = ws.ident(data.get("title"), 150)
     if plan.get("source"):
         ws.check_source(db, user, ws.ident(plan["source"], 160))
     if data.get("id"):
         ident = ws.ident(data["id"])
         row = db.execute(
-            """UPDATE content_drafts SET revision=revision+1,data=?,title=?,updated=?
+            """UPDATE content_drafts SET revision=revision+1,data=?,title=?,updated=?,actor=?
             WHERE owner=? AND id=? AND revision=? RETURNING revision""",
-            (dumps(plan), title, ws.now(), owner, ident, data.get("revision")),
+            (dumps(plan), title, ws.now(), user["id"], owner, ident, data.get("revision")),
         ).fetchone()
         if not row:
             raise ws.RequestError(409, "草稿已更新或不存在，请另存副本")

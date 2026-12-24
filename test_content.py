@@ -18,6 +18,12 @@ class ContentTests(unittest.TestCase):
     setUp = fixture.RemakeTests.setUp
     save = fixture.RemakeTests.save
     erase_account = fixture.RemakeTests.erase_account
+    checks = {"product": True, "brand": True, "rights": True, "motion": True}
+
+    def approve(self, ident):
+        return api.write(self.conn, self.user, "review", {
+            "id": ident, "action": "approved", "checked": True, "checks": self.checks,
+        })
 
     def upload(self, **kwargs):
         with self.conn:
@@ -83,8 +89,8 @@ class ContentTests(unittest.TestCase):
         with self.assertRaises(ws.RequestError):
             self.plan(parent, market="GB")
         with self.conn:
-            api.write(self.conn, self.user, "review", {"id": child, "action": "approved", "checked": True})
-            doc = api.archive(self.conn, self.user, {"ids": [child, parent], "title": "新品"})
+            self.approve(child)
+            doc = api.archive(self.conn, self.user, {"ids": [child, parent]})
             with zipfile.ZipFile(io.BytesIO(doc)) as arc:
                 self.assertEqual(arc.namelist(), ["01.jpg", "02.jpg", "manifest.json", "copy.txt"])
                 self.assertNotIn("parents", arc.read("manifest.json").decode())
@@ -144,6 +150,141 @@ class ContentTests(unittest.TestCase):
         with self.assertRaises(ws.RequestError):
             api.archive(self.conn, self.user, {"ids": [result["id"]]})
 
+    def test_product_scope_follows_the_actual_asset_not_the_composition_reference(self):
+        self.cloud()
+        black = self.upload(sku="black", product="p1")
+        white = self.upload(sku="white", product="p1")
+        for kind in ("still", "motion", "sequence", "place"):
+            with self.subTest(kind=kind):
+                options = {"work": "target", "index": 0, "revision": 2} if kind == "place" else {}
+                with self.assertRaisesRegex(ValueError, "商品 ID"):
+                    self.plan(black, kind, product="p2", **options)
+                with self.assertRaisesRegex(ValueError, "SKU"):
+                    self.plan(black, kind, product="p1", sku="white", **options)
+        with self.assertRaisesRegex(ValueError, "SKU"):
+            self.plan(black, "sequence", refs=[black, white], roles=["商品实物", "拍法"])
+        with self.assertRaisesRegex(ValueError, "研究"):
+            self.plan(black, "still", date="2026-11-19", days=367)
+        self.assertFalse(self.server.images or self.server.videos)
+        research = dict(date="2026-11-19", days=7, decision_id=9, decision_version="v1",
+                        script_chat=10, script_turn="opaque", script_revision=1, language="en-US")
+        q = self.plan(black, "still", product="p1", refs=[black, white], roles=["商品实物", "拍法"], **research)
+        other = self.plan(white, "still", product="p1", sku="white")
+        batch = jobs.quote(self.conn, self.user, {"items": [q["items"][0], other["items"][0]]})
+        self.conn.commit()
+        self.assertEqual([s["sku"] for s in batch["items"]], ["black", "white"])
+        result = self.finish(self.submit(q))
+        self.assertEqual({k:result["details"][k] for k in research}, research)
+        self.assertNotIn("opaque", json.dumps(self.server.images))
+        self.assertIn("美式英语", self.server.images[0]["prompt"])
+        with self.conn:
+            self.approve(result["id"])
+            raw = api.archive(self.conn, self.user, {"ids":[result["id"]]})
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            info = json.loads(z.read("manifest.json"))[0]
+            self.assertEqual((info["date"], info["days"], info["language"]), ("2026-11-19",7,"en-US"))
+            self.assertFalse(set(info) & {"script_chat","script_turn","script_revision","decision_id","decision_version"})
+
+    def test_text_and_media_order_are_bound_to_current_reviews(self):
+        a = self.upload(sku="50mL")
+        edited = self.upload(sku="50mL", parents=[a])
+        review = {"id":edited, "action":"approved", "checked":True}
+        with self.assertRaisesRegex(ValueError, "逐项"):
+            api.write(self.conn, self.user, "review", review)
+        self.approve(edited)
+        self.assertTrue(storage.lookup(self.conn, 1, edited)["details"]["checks"]["brand"])
+        delivery = {"ids":[a, edited], "market":"US", "plan":"内部草稿", "title":"50 mL $49",
+                    "body":"50 毫升 USD 49.00", "tags":"#新品", "checks":{"copy":True,"order":True}}
+        def approve(**change):
+            return api.write(self.conn, self.user, "review-delivery", {**delivery, **change})
+        for extra in (dict(body="30 mL $49"), dict(body="50 mL $24"), dict(tags="#30ml"),
+                      dict(checks={"copy":True})):
+            with self.assertRaises(ValueError):
+                approve(**extra)
+        with self.assertRaisesRegex(ValueError, "排字"):
+            self.upload(sku="50mL", parents=[a], labels=[{"text":"30 mL","box":[8,4,24,12]}])
+        wrong = self.upload(sku="50mL", parents=[a], labels=[{"text":"$24","box":[8,4,24,12]}])
+        self.approve(wrong)
+        with self.assertRaisesRegex(ValueError, "第 2 页排字.*左 8"):
+            approve(ids=[edited, wrong])
+        with self.assertRaises(ws.RequestError):
+            api.archive(self.conn, self.user, delivery)
+        token = approve()
+        self.assertEqual(approve(), token)
+        approved = {**delivery, **token}
+        raw = api.archive(self.conn, self.user, approved)
+        with zipfile.ZipFile(io.BytesIO(raw)) as z:
+            self.assertEqual(z.read("copy.txt").decode(), "50 mL $49\n\n50 毫升 USD 49.00\n\n#新品")
+        for changed in (dict(ids=[edited,a]), dict(plan="其他方案"), dict(title="另一标题"),
+                        dict(body="$24"), dict(tags="改标签"), dict(language="en-US")):
+            with self.assertRaises(ws.RequestError):
+                api.archive(self.conn, self.user, {**approved, **changed})
+        self.approve(edited)
+        with self.assertRaises(ws.RequestError):
+            api.archive(self.conn, self.user, approved)
+
+    def test_private_script_references_and_copy_reviews_are_not_shared(self):
+        self.user = fixture.RemakeTests.team_member(self)
+        owner = ws.get_user(self.conn, 2)
+        links = dict(script_chat=71, script_turn="personal", script_revision=1)
+        asset = self.upload(**links)
+        with self.conn:
+            draft = storage.save_draft(self.conn, self.user, {"title":"方案","data":links})
+            self.assertEqual(api.read(self.conn,self.user,"draft",draft)["data"], links)
+            self.assertEqual(api.read(self.conn,owner,"draft",draft)["data"], {})
+            self.assertFalse(set(links) & set(api.inventory(self.conn,owner)["assets"][0]["details"]))
+            args = {"ids":[asset], "market":"US", "plan":"新款", "title":"外套",
+                    "checks":{"copy":True, "order":True}}
+            token = api.write(self.conn,self.user,"review-delivery",args)
+            with self.assertRaises(ws.RequestError):
+                api.archive(self.conn,owner,{**args,**token})
+
+    def test_review_history_records_manual_checks_and_erases_personal_notes(self):
+        self.user = fixture.RemakeTests.team_member(self)
+        owner = ws.get_user(self.conn, 2)
+        a = self.upload()
+        def review(action, **fields):
+            return api.write(self.conn, self.user, "review", {"id":a, "action":action, **fields})
+        def inventory(user):
+            return api.inventory(self.conn, user)["assets"][0]
+        self.assertEqual(inventory(owner)["reviews"], [])
+        with patch.object(ws, "now", return_value=12345), self.conn:
+            with self.assertRaises(ValueError):
+                review("rejected", reason="invalid")
+            for reason in ("other", "unverified", "mismatch"):
+                review("rejected", reason=reason, note="第二镜错款 a@example.test")
+            with self.assertRaises(ws.RequestError):
+                api.archive(self.conn, self.user, {"ids":[a]})
+            self.approve(a)
+            review("adopted", checks=self.checks, checked=True)
+            review("rejected")
+        # Six actions in the same second must remain distinct and in submission order.
+        peer = inventory(owner)
+        self.assertEqual([r["reason"] for r in peer["reviews"]], ["other",None,None,"mismatch","unverified"])
+        self.assertEqual([r["action"] for r in peer["reviews"][:3]], ["rejected","adopted","approved"])
+        self.assertTrue(peer["reviews"][1]["checks"]["rights"])
+        self.assertNotIn("reviewer",peer["details"])
+        self.assertNotIn("a@example.test",json.dumps(peer))
+        self.assertTrue(all(not r["mine"] and "actor" not in r for r in peer["reviews"]))
+        self.assertTrue(all(r["mine"] for r in inventory(self.user)["reviews"]))
+        rows = self.conn.execute("SELECT digest FROM content_reviews WHERE asset=?", (a,)).fetchall()
+        self.assertEqual([row[0] for row in rows], [peer["digest"]]*6)
+        with self.conn:
+            review("delete")
+        self.assertEqual(self.conn.execute("SELECT count(*) FROM content_reviews").fetchone()[0],0)
+
+        # Erasing a reviewer must also remove the latest note on a teammate's asset.
+        member, self.user = self.user, owner
+        a = self.upload()
+        self.user = member
+        with self.conn:
+            review("rejected",note="需要补拍")
+        with self.conn:
+            storage.erase(self.conn, member["id"])
+        saved = inventory(owner)
+        self.assertEqual(saved["reviews"], [])
+        self.assertNotIn("note", saved["details"])
+
     def test_cancel_and_revocation_before_dispatch(self):
         self.cloud()
         a = self.upload()
@@ -184,9 +325,12 @@ class ContentTests(unittest.TestCase):
                 (json.dumps({"shots": [{"seconds": 2}, {"seconds": 2}]}),),
             )
             works.save_blob(self.conn, "target", "final", self.server.clip)
-            api.write(
-                self.conn, self.user, "review", {"id": result["id"], "action": "approved", "checked": True}
-            )
+            with self.assertRaisesRegex(ValueError, "逐项"):
+                api.write(self.conn, self.user, "review", {
+                    "id":result["id"], "action":"approved", "checked":True,
+                    "checks":{**self.checks,"motion":False},
+                })
+            self.approve(result["id"])
         with self.assertRaises(ws.RequestError):
             self.plan(result["id"], "place", work="target", revision=4, index=1)
         placed = self.finish(
@@ -276,6 +420,17 @@ class ContentTests(unittest.TestCase):
             self.assertNotIn("original", archive.namelist())
         with self.assertRaises(ValueError):
             video_edits.captions([{"start": 0, "end": 4.5, "text": "溢出"}], 4)
+        # A different product reference for just the second shot must not
+        # redraw or submit the first shot of the completed edit.
+        ident = works.variant(1,1,ident,dict(revision=work["revision"],request_id="e"*32))
+        work = works.detail(1,ident)
+        enqueue(work, actor_id="source", edit_shots=[1], confirmed=True, product=picture, edit_note="仅第二镜换品")
+        work = finish("board")
+        enqueue(work, "render", sound="silent")
+        work = finish("complete")
+        self.assertEqual(work["reused_shots"], [0])
+        self.assertEqual((len(self.server.images),len(self.server.videos)), (4,3))
+        self.assertIn("仅第二镜换品", self.server.videos[-1]["content"][0]["text"])
 
     def test_ambiguous_order_needs_reconciliation(self):
         self.cloud()

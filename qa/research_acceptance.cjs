@@ -224,12 +224,21 @@ async function verify(base, page, dir, db, env) {
   const valid=await snapshot();
   assert.equal(valid.decision_evidence.current.covered_days,14);
   assert.equal(valid.market_reconciliation.counts.mismatch,1);
+  await page.goto(base+'/#dashboard?'+scope+'&days=7');
+  await page.locator('[data-market-checks]').filter({hasText:'2026-11-10 有差异'}).waitFor();
+  assert.match(await page.locator('.kpi-grid').textContent(), /已入库金额变化/);
+  const reportFile=page.waitForEvent('download');
+  await page.locator('[data-market-report]').click();
+  const report=fs.readFileSync(await (await reportFile).path(),'utf8');
+  assert.match(report,/上期.*商品覆盖 7\/7.*相符 7 天/);
+  assert.match(report,/本期.*商品覆盖 7\/7.*有差异 1 天/);
+  assert.match(report,/2026-11-10 有差异/);
   await upload(rows.filter(omitted));
   const repaired=await snapshot();
   assert.equal(repaired.market_reconciliation.counts.matched,14);
   assert.equal(repaired.decision_evidence.version,valid.decision_evidence.version);
   await upload(rows);
-  await page.reload();
+  await page.goto(ranking());
   await page.locator('[data-source-reconciliation][data-matched="14"][data-unverified="0"]').waitFor();
   console.log('PASS 14 merchant days, missing delivery, short delivery, repair and replay');
 
@@ -307,6 +316,42 @@ async function verify(base, page, dir, db, env) {
   await exactGMV.waitFor();
   assert.ok((await exactGMV.textContent()).includes('99,999,999,999,999.02'));
   console.log('PASS exact cent revisions and late responses after editing a decision');
+  await page.goto(ranking());
+  await page.locator('[data-compare-product]').first().check();
+  await page.locator('[data-compare-product]').nth(1).check();
+  await page.locator('[data-compare-products]').click();
+  const plans=page.locator('[data-candidate-plan]');
+  await plans.first().waitFor();
+  assert.equal(await plans.count(),2);
+  assert.match(await plans.first().locator('[data-contribution]').textContent(),/—/);
+  for (const [name,value] of Object.entries({price:4,cost:5,ship:1,other:0,fee:0,commission:0}))
+    await plans.first().locator('[name='+name+']').fill(String(value));
+  assert.match(await plans.first().locator('[data-contribution]').textContent(),/-2\.00/);
+  assert.match(await plans.nth(1).locator('[data-contribution]').textContent(),/—/);
+  await page.setViewportSize({width:390,height:844});
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  for (const plan of await plans.all()) {
+    await plan.locator('[name=action]').selectOption('hold');
+    await plan.locator('[name=reason]').fill('暂缓投入');
+    await plan.locator('[name=condition]').fill('核实成本');
+    await plan.locator('summary').click();
+    await plan.locator('[name=reference][value=market]').check();
+    await plan.locator('button[type=submit]').click();
+    await plan.locator('[data-saved]').filter({hasText:'已保存'}).waitFor();
+  }
+  await page.goto(base+'/#favorites');
+  const record=page.locator('[data-decision-record]').filter({hasText:'-2.00'});
+  await record.locator('[data-observe-decision]').click();
+  await record.locator('[data-observation]').filter({hasText:'已观察 0/7'}).waitFor();
+  assert.ok((await record.locator('a[href^="#creative"]').getAttribute('href')).includes('decision_version='));
+  await record.locator('[data-publications]').click();
+  const publication=record.locator('.publication-form');
+  for (const [name,value] of Object.entries({platform:'Store',reference:'pilot-001',version:'v1',published:'2026-11-15',orders:'0'}))
+    await publication.locator('[name='+name+']').fill(value);
+  await publication.locator('[name=authorized]').check();
+  await publication.locator('button[type=submit]').click();
+  await record.locator('[data-publication-panel]').filter({hasText:'下单笔数 0'}).waitFor();
+  console.log('PASS recorded market risks, side-by-side seller costs, all on hold and independent publication observations');
   assert.deepEqual(errors, []);
 }
 

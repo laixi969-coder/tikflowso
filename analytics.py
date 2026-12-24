@@ -395,6 +395,31 @@ CN_SHOPS = ["花间个护铺", "九点数码铺", "远山运动馆", "微光生�
 CN_CREATORS = ["小禾试好物", "阿川的桌面", "周末去走走", "阿棠住小家", "小岚的衣橱", "纸间慢慢写"]
 CN_TAGS = ["#日常护肤", "#桌面好物", "#周末去户外", "#小家布置", "#通勤穿搭", "#手账日常"]
 CN_MUSIC = ["窗边晴天", "街角慢拍", "午后的风", "晚灯小调"]
+# Separate mock observations from product specifications. Some products deliberately lack reviews.
+DEMO_REVIEWS = {
+    "serum": ("按一次能取多少精华？", "How much serum comes out with one pump?"),
+    "headphones": ("我每天坐地铁，开降噪后续航能撑完来回吗？",
+                   "How long does the battery last with noise cancellation on during my commute?"),
+    "bottle": ("平放在包里会漏水吗？", "Does it leak when laid on its side in a bag?"),
+    "lamp": ("断网后能用灯身按键调亮度吗？", "Can I dim the light without Wi-Fi?"),
+    "bag": ("一手提早餐，能单手拿到门卡吗？", "Can I reach my pass with one hand while holding breakfast?"),
+    "lip": ("想看自然光下的配色，能对比薄涂和叠涂吗？", "Can I see the color in daylight with one coat and two?"),
+    "fitness": ("每条弹力带的阻力怎么区分？", "How do I tell the resistance levels apart?"),
+    "cup": ("我早上常喝的那杯咖啡装得下吗？", "Will this cup hold my usual morning coffee?"),
+    "stand": ("套了厚手机壳，支架还能放稳吗？", "Will a phone with a thick case fit the stand?"),
+    "blanket": ("尺寸够两个人盖吗？", "What size is the throw when unfolded?"),
+    "planner": ("每周计划能在同一页看完吗？", "Can I see a whole week on one page?"),
+}
+
+
+def demo_profile(market, image, day):
+    texts = []
+    if image in DEMO_REVIEWS:
+        texts.append(DEMO_REVIEWS[image][market != "CN"])
+    if image == "headphones":
+        texts.append("我开着降噪，回程前就没电了。" if market == "CN" else
+                     "Mine ran out of battery before the return trip with noise cancellation on.")
+    return {"reviews":[{"text":text, "date":day} for text in texts]}
 
 
 def demo_live_fields(stamp, index, sales, cents, views, product_count):
@@ -450,7 +475,7 @@ def demo_rows(only_market=None):
                        "subtitle": shops[shop], "price": cents / 100,
                        "segment": "new" if i % 4 == 3 else "promoted", "sales": sales,
                        "gmv": sales * cents / 100,
-                       "profile":{"reviews":[{"text":"包装完好，实际使用效果符合预期。","rating":4+i%2,"date":stamp}]}}
+                       "profile":demo_profile(market,image,stamp)}
                 yield {**common, "id": f"v{i+1:02}", "kind": "videos",
                        "name": f"{name.split()[0]} · {HOOKS[i%4]}", "subtitle": creators[creator],
                        "segment": "image" if i % 4 == 2 else "video", "sales": video_sales,
@@ -510,13 +535,17 @@ def init(db):
                 continue
             profile = json.loads(raw) if raw else {}
             profile.update(demo_live_fields(day,int(identifier[1:])-1,sales,cents,views,product_count))
-            updates.append((json.dumps(profile,ensure_ascii=False,separators=(",",":")),market,identifier,day))
+            updates.append((json.dumps(profile,ensure_ascii=False,separators=(",",":")),"lives",market,identifier,day))
+        for market, identifier, day, image in db.execute("""SELECT market,id,date,image_key FROM analytics_daily
+                WHERE source='demo' AND kind='products' AND json_array_length(profile_json,'$.reviews')=1
+                AND json_extract(profile_json,'$.reviews[0].text')='包装完好，实际使用效果符合预期。'"""):
+            updates.append((profile_json(demo_profile(market,image,day),"products"),"products",market,identifier,day))
         if updates:
             db.execute("SAVEPOINT refresh_demo_sessions")
             try:
                 trigger = db.execute("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='audit_snapshot_update'").fetchone()
                 if trigger: db.execute("DROP TRIGGER audit_snapshot_update")
-                db.executemany("""UPDATE analytics_daily SET profile_json=? WHERE source='demo' AND kind='lives'
+                db.executemany("""UPDATE analytics_daily SET profile_json=? WHERE source='demo' AND kind=?
                     AND market=? AND id=? AND date=?""",updates)
                 if trigger: db.execute(trigger[0])
             except BaseException:
@@ -648,6 +677,9 @@ def iter_rows(db, s, *, kind=None):
         else:
             follower_change = net if net_days == s["days"] else None
         average = average_cents(units, data["sales"]) if data["sales"] else None
+        if data["kind"] == "creators":
+            data["breakout_growth"] = (covered == prior_days == s["days"] and previous > 0
+                                        and units * 100 >= previous * 115)
         yield {**data, **exact_amounts(gmv=units,price=price,avg_price=average),
                     "gmv":units/100, "price":price/100 if price is not None else None,
                     "avg_price":average/100 if average is not None else None,
@@ -678,7 +710,7 @@ def ranking_filter(kind, params):
         return q in (row["name"]+" "+row["id"]+" "+row["subtitle"]).casefold()
     def in_segment(row):
         if breakout:
-            return (row["growth"] is not None and row["growth"] >= 15 and row["sales"] >= 20
+            return (row["breakout_growth"] and row["sales"] >= 20
                     and row["followers"] is not None and row["followers"] < 200000)
         return not segment or row["segment"] == segment
     ranges = []
@@ -840,6 +872,15 @@ def overview_period(db, args):
             {"gmv":pdays,"sales":pdays,"views":vdays,"creators":cdays},
             {"active_products":active_products if pdays else None, "active_shops":active_shops if sdays else None,
              "avg_price":average / 100 if average is not None else None, **exact_amounts(avg_price=average)})
+
+
+def market_checks(db, scope):
+    """Coverage follows the selected category. Merchant checks always cover the whole market."""
+    import source_reconciliation
+    report = source_reconciliation.report(db, scope["source"], scope["market"], scope["start_date"], scope["date"])
+    return {**{k:report[k] for k in ("source","market","since","until","counts")},
+            "exceptions":[{"date":day["date"], "status":day["status"]} for day in report["days"]
+                          if day["status"] in ("missing","mismatch")]}
 
 
 def groups_for(db, s, group, include_examples=False):
@@ -1119,11 +1160,14 @@ def handle(db, path, params):
         rankings = {kind:leaderboard(rows,kind,{},limit=5) for kind in KINDS}
         category_scope = {**scope,"category":params.get("category") or ""}
         metrics, covered, activity = overview_period(db,category_scope)
-        previous, previous_coverage, _ = overview_period(db,{**category_scope,"start_date":scope["prev_date"],
-                                          "date":(date.fromisoformat(scope["start_date"])-timedelta(days=1)).isoformat()})
+        prior = {**category_scope, "start_date":scope["prev_date"],
+                 "date":(date.fromisoformat(scope["start_date"])-timedelta(days=1)).isoformat()}
+        previous, previous_coverage, _ = overview_period(db,prior)
         changes = {k: period_growth(metrics[k],previous[k]) if covered[k]==previous_coverage[k]==scope["days"] else None
                    for k in covered}
         result = {**category_scope,"metrics":metrics,"changes":changes,"coverage":covered,"activity":activity,
+                  "previous_metrics":previous,"previous_coverage":previous_coverage,
+                  "market_checks":{"current":market_checks(db,scope),"previous":market_checks(db,prior)},
                   "trend":daily_trend(db,category_scope),"rankings":rankings,"categories":groups_for(db,scope,"category")}
         if params.get("board") == "1":
             result["live_preview"] = board_live(db,scope,rows,rankings["lives"],params.get("room"))
@@ -1147,8 +1191,8 @@ def handle(db, path, params):
             raise LookupError("当前市场和时间范围内没有此对象")
         item["profile"] = profile_for(db, scope, item)
         if "reviews" in item["profile"]:
-            from insights import sentiment
-            item["review_sentiment"]=sentiment(item["profile"]["reviews"])
+            from insights import review_analysis
+            item.update(review_analysis(item["profile"]["reviews"],scope))
         result = {**scope,"item":item,"trend":daily_trend(db,scope,item),"related":related_to(item,rows,db,scope)}
         if kind=="lives":
             result["live_analysis"] = live_analysis(db,scope,item,rows,ranking)

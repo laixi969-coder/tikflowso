@@ -1,4 +1,5 @@
 import {localMessage, localeTag} from './locale.js';
+import {unitEconomics,terms} from './unit-economics.js';
 
 const copy = (zh,en) => localeTag()==='en-US' ? en : zh;
 // Drafts never leave this tab. Only reuse a request key for the same text and evidence.
@@ -18,16 +19,19 @@ export function restoreDraft(data) {
   const prior = drafts.get(data.draftKey);
   if (!prior) return;
   data.decisionDraft = prior.text;
-  if (prior.version===s.version) data.decisionRequest = prior.request;
+  const sources = Object.entries(prior.references||{});
+  // On a revision, require the researcher to choose the replacement text explicitly.
+  data.selectedReferences = Object.fromEntries(sources.filter(([key,value])=>data.reference_options?.[key]?.version===value));
+  if (prior.version===s.version && sources.length===Object.keys(data.selectedReferences).length) data.decisionRequest = prior.request;
   else data.changedVersion = prior.version;
 }
 
 export function rememberDraft(data) {
   if (!data.draftKey || data.draft_scope!==scope) return;
   const s = data.decision_evidence;
-  if (!data.decisionDraft) drafts.delete(data.draftKey);
+  if (!data.decisionDraft && !Object.keys(data.selectedReferences||{}).length) drafts.delete(data.draftKey);
   else drafts.set(data.draftKey, {source:s.source, version:data.changedVersion || s.version,
-    text:data.decisionDraft, request:data.decisionRequest});
+    text:data.decisionDraft||'', references:data.selectedReferences, request:data.decisionRequest});
 }
 
 function marketRisk(data,esc) {
@@ -132,21 +136,48 @@ function evidenceHelp(s,report,esc) {
     esc([s.source,s.market,s.product,s.prev_date+' – '+s.date].join(' · '))+'</small></details>';
 }
 
+const referenceLabel = (key,ref) => {
+  if (key==="market") return copy("本期全市场逐日对账结果","Daily market checks this period");
+  if (key==="refunds") return copy("本期逐日退款件数","Daily refunded units this period");
+  return copy("评价","Review")+" #"+ref.index+" · "+(ref.date||copy("日期未知","Undated"));
+};
+
+export function referenceChoices(data,esc) {
+  const entries=Object.entries(data.reference_options||{});
+  if (!entries.length) return '';
+  const options=entries.map(([key,ref])=>{
+    const review=data.item?.profile?.reviews?.[ref.index-1];
+    const label=referenceLabel(key,ref)+(review?' · '+review.text:'');
+    return '<label><input type="checkbox" name="reference" value="'+esc(key)+'" '+
+      (data.selectedReferences?.[key]===ref.version?'checked':'')+'><span data-source-text>'+esc(label)+'</span></label>';
+  });
+  return '<details class="evidence-help decision-sources" '+(Object.keys(data.selectedReferences||{}).length?'open':'')+'><summary>'+
+    copy('引用评价、退款或对账（选填）','Cite a review, refunds or checks (optional)')+'</summary>'+
+    '<p>'+copy('勾选后才能复核这些依据的变化。评价只保留原快照编号和版本。','Only selected evidence is tracked. Reviews retain a snapshot reference and version only.')+'</p>'+
+    options.join('')+'</details>';
+}
+
+export function readReferences(form,data) {
+  return Object.fromEntries([...form.querySelectorAll('input[name=reference]:checked')].map(({value})=>[value,data.reference_options[value].version]));
+}
+
 export function decisionForm(data, esc) {
   const s = data.decision_evidence;
   if (!s) return '';
   const summary = changeSummary(s);
   const research = skill => esc('#agent?'+new URLSearchParams({skill,product_id:s.product,
-    source:s.source,market:s.market,date:s.date,days:s.days}));
+    source:s.source,market:s.market,date:s.date,days:s.days,...data.decisionContext}));
   return '<section class="panel" data-decision-panel><h2 data-ui-label>选品判断</h2>' +
     (summary ? '<p class="change-summary">'+esc(summary)+'</p>' : '') + marketRisk(data,esc) +
     evidenceTable(s,esc) + videoEvidence(s,esc) + evidenceHelp(s,data.market_reconciliation,esc) +
     '<div class="reason-choices"><span>'+copy('用这款商品','Use this product')+'</span>'+
     '<a class="text-link" data-product-research href="'+research('opportunity')+'">'+copy('从评价找需求线索','Explore review evidence')+'</a>'+
+    '<a class="text-link" data-product-creators href="'+research('creator_fit')+'">'+copy('筛选合作达人','Find relevant creators')+'</a>'+
     '<a class="text-link" data-product-script href="'+research('video_script')+'">'+copy('起草带货脚本','Draft a product video')+'</a></div>'+
     '<div class="reason-choices"><span>'+copy('写入判断','Start with')+'</span>'+
-    [copy('跟进','Follow up'),copy('暂缓','Hold')].map(label=>'<button type="button" class="btn" data-reason-prefix="'+label+' · ">'+label+'</button>').join('')+'</div>'+
+    [copy('跟进','Follow up'),copy('暂缓','Hold'),copy('补数据','More data')].map(label=>'<button type="button" class="btn" data-reason-prefix="'+label+' · ">'+label+'</button>').join('')+'</div>'+
     '<form id="research-decision">' +
+    referenceChoices(data,esc)+
     (data.changedVersion ? '<label><input type="checkbox" required data-reviewed> '+copy('数据已修订，我已重新核对依据','Data revised. I checked the new evidence.')+'</label>' : '')+
     '<label><span data-ui-label>入选或暂缓的理由</span><textarea required maxlength="1200" rows="2" name="reason">' +
     esc(data.decisionDraft || '') + '</textarea></label><div><button class="btn primary" type="submit"' +
@@ -159,14 +190,16 @@ export function decisionForm(data, esc) {
 
 export async function submitDecision(form, data, api, activePage) {
   const s = data.decision_evidence, reason = form.elements.reason.value.trim();
-  if (!reason || /^(跟进|暂缓|Follow up|Hold) ·$/.test(reason)) {
+  if (!reason || /^(跟进|暂缓|补数据|Follow up|Hold|More data) ·$/.test(reason)) {
     form.querySelector('output').textContent=copy('请补充入选或暂缓的理由','Add a reason for the decision');
     form.elements.reason.focus();
     return;
   }
-  if (data.decisionRequest?.reason !== reason) {
+  const references = data.selectedReferences || {};
+  const signature = JSON.stringify(references);
+  if (data.decisionRequest?.reason !== reason || data.decisionRequest.signature !== signature) {
     const bytes = crypto.getRandomValues(new Uint8Array(16));
-    data.decisionRequest = {reason, key:Array.from(bytes, n => n.toString(16).padStart(2,'0')).join('')};
+    data.decisionRequest = {reason,signature, key:Array.from(bytes, n => n.toString(16).padStart(2,'0')).join('')};
   }
   data.decisionDraft = reason;
   rememberDraft(data);
@@ -176,7 +209,7 @@ export async function submitDecision(form, data, api, activePage) {
   const button = form.querySelector('button');
   button.disabled = true;
   const status = (saved,message) => {
-    if (data.decisionRequest !== request || data.decisionDraft.trim() !== reason) return;
+    if (data.decisionRequest !== request || data.decisionDraft.trim() !== reason || JSON.stringify(data.selectedReferences||{})!==signature) return;
     data.decisionSaved = saved;
     if (activePage() === data) {
       const output = document.querySelector('#research-decision output');
@@ -185,8 +218,9 @@ export async function submitDecision(form, data, api, activePage) {
   };
   try {
     await api('research-decisions',{request_key:request.key,source:s.source,market:s.market,
-      date:s.date,days:s.days,product:s.product,version:s.version,reason,draft_scope:data.draft_scope},true);
-    if (drafts.get(data.draftKey)?.request === request && drafts.get(data.draftKey).text.trim()===reason)
+      date:s.date,days:s.days,product:s.product,version:s.version,reason,references,draft_scope:data.draft_scope},true);
+    const draft = drafts.get(data.draftKey);
+    if (draft?.request === request && draft.text.trim()===reason && JSON.stringify(draft.references||{})===signature)
       drafts.delete(data.draftKey);
     if (data.decisionRequest===request) delete data.changedVersion;
     status(true,'选品判断已保存');
@@ -210,10 +244,11 @@ export async function submitDecision(form, data, api, activePage) {
   }
 }
 
-function historyLinks(s,esc) {
-  const params={source:s.source,market:s.market,date:s.date,days:s.days};
+function historyLinks(s,esc,id) {
+  const params={source:s.source,market:s.market,date:s.date,days:s.days,decision_id:id,decision_version:s.version};
   const link=(view,extra,label)=>'<a href="#'+view+'?'+esc(new URLSearchParams({...params,...extra}).toString())+'">'+label+'</a>';
   return link("detail",{kind:"products",id:s.product},copy("重开原窗口","Reopen period"))+
+    link("agent",{skill:"video_script",product_id:s.product},copy("起草带货脚本","Draft a product video"))+
     link("creative",{tool:"content",product_id:s.product},copy("制作商品素材","Create assets"));
 }
 
@@ -223,13 +258,86 @@ export function decisionHistory(page, esc) {
     const s = row.evidence;
     return '<article class="tf-panel" data-decision-record="' + row.id + '"><h3 data-source-text>' + esc(s.name) +
       '</h3><small>' + esc([s.source,s.market,s.product,new Date(row.created*1000).toISOString().slice(0,16)+' UTC'].join(' · ')) +
-      '</small><div class="decision-links">' + historyLinks(s,esc) + '</div><p data-source-text>' + esc(row.reason) + '</p><details><summary>保存时的依据</summary>' +
+      '</small><div class="decision-links">' + historyLinks(s,esc,row.id) + '</div><p data-source-text>' + esc(row.reason) + '</p>'+
+      savedPlan(s,esc)+'<details><summary>保存时的依据</summary>' +
+      Object.entries(s.references||{}).map(([key,ref])=>'<p>'+esc(referenceLabel(key,ref))+' · '+esc(ref.version.slice(0,12))+'</p>').join("")+
       evidenceTable(s,esc) + videoEvidence(s,esc) + '<small>' + localMessage('证据版本') + ' ' + esc(s.version.slice(0,12)) +
       '</small> <button class="btn" data-download-decision="' + row.id + '">下载判断依据</button></details>' +
       '<button class="btn" data-compare-decision="' + row.id + '">复核当前数据</button>' +
-      '<div aria-live="polite" data-current-decision></div></article>';
+      '<div aria-live="polite" data-current-decision></div>'+
+      '<button class="btn" data-observe-decision="'+row.id+'">'+copy("观察后续等长窗口","View the following period")+'</button>'+
+      '<div aria-live="polite" data-observation></div>'+
+      '<button class="btn" data-publications="'+row.id+'">'+copy("登记与查看发布记录","Record or review publications")+'</button>'+
+      '<div data-publication-panel></div></article>';
   });
   return rows.join('') + (page.next ? '<button class="btn" data-older-decisions="' + page.next + '">更早的判断</button>' : '');
+}
+
+export function planActions() {
+  return {follow:copy("跟进","Follow up"), hold:copy("暂缓","Hold"), evidence:copy("补数据","More data")};
+}
+
+function savedPlan(s,esc) {
+  if (!s.plan) return '';
+  const {action,condition,demonstration,economics={}}=s.plan;
+  const calc=unitEconomics(economics);
+  return '<p><b>'+esc(planActions()[action])+'</b> · '+copy("改判条件","Reconsider if")+'　'+esc(condition)+'</p>'+
+    (demonstration?'<p>'+copy("可演示差别","Demonstration")+'　'+esc(demonstration)+'</p>':'')+
+    '<p>'+copy("商家试算","Seller estimate")+' · '+esc(s.currency)+' · '+localMessage("单件利润")+' '+(calc?calc.profit.toFixed(2):"—")+
+    '</p><small>'+Object.entries(terms).map(([k,label])=>localMessage(label)+' '+esc(economics[k]??"—")).join(" · ")+'</small>';
+}
+
+function changeList(changes,esc) {
+  if (!changes?.length) return "";
+  const status={matched:copy("相符","Matched"),missing:copy("缺交","Missing"),mismatch:copy("有差异","Mismatch"),unverified:copy("未核验","Unverified")};
+  const labels={market:copy("市场对账","Market checks"),refunds:copy("退款件数","Refunded units"),facts:copy("销量 / 成交额","Units / GMV")};
+  return '<ul class="decision-changes">'+changes.map(({date,metric,before,after,added,removed})=>{
+    const value = v=>{
+      if (v==null) return copy("未记录","Unrecorded");
+      if (metric==="market") return status[v];
+      if (metric==="facts") return v.sales+" / "+v.gmv+(v.estimated?copy(" 含估算"," Estimate"):v.estimated==null?copy(" 口径未知"," Unknown basis"):"");
+      if (metric==="refunds") return v;
+      return referenceLabel(metric,v)+" · "+v.version.slice(0,10);
+    };
+    const marker=added?copy("补交","Added"):removed?copy("缺失","Missing"):"";
+    return '<li>'+esc([date,labels[metric]||copy("评价版本","Review version"),marker].filter(Boolean).join(" · "))+
+      '　'+esc(value(before))+' → '+esc(value(after))+'</li>';
+  }).join("")+'</ul>';
+}
+
+function publicationPanel(root,id,data,get,esc) {
+  const metrics={impressions:copy("曝光次数","Impressions"),clicks:copy("点击次数","Clicks"),orders:copy("下单笔数","Orders"),
+    refund_units:copy("退款件数","Refunded units"),cost:copy("费用","Cost")+" · "+data.currency};
+  const input=(label,key,attrs)=>'<label>'+esc(label)+'<input name="'+key+'" '+attrs+'></label>';
+  root.innerHTML='<p>'+copy("只登记本人已获授权的发布数据，缺失项留空。仅供本人观察，不能据此认定内容带来成交。",
+    "Enter only authorized records. Leave unknowns blank. Private observations do not establish attribution.")+'</p>'+
+    data.items.map(r=>'<p data-source-text>'+esc([r.platform,r.reference,r.version,r.published,r.asset?.name].filter(Boolean).join(" · "))+
+      '<br>'+Object.entries(metrics).map(([key,label])=>esc(label+' '+(r[key]??"—"))).join("　")+'</p>').join("")+
+    '<form class="publication-form">'+
+    input(copy("平台","Platform"),"platform",'required maxlength="160"')+
+    input(copy("发布编号或链接","Post ID or link"),"reference",'required maxlength="160"')+
+    input(copy("发布版本","Published version"),"version",'required maxlength="160"')+
+    input(copy("发布日期","Publication date"),"published",'type="date" required')+
+    (data.assets.length?'<label>'+copy("关联本人素材","Link my asset")+'<select name="asset_id"><option value="">—</option>'+
+      data.assets.map(a=>'<option value="'+esc(a.id)+'">'+esc([a.name,a.sku,a.digest.slice(0,12)].join(" · "))+'</option>').join("")+'</select></label>':'')+
+    Object.entries(metrics).map(([key,label])=>input(label,key,'type="number" min="0" step="'+(key==="cost"?"0.01":"1")+'"')).join("")+
+    '<label><input type="checkbox" name="authorized" required> '+copy("已获记录授权","Authorized to record")+'</label>'+
+    '<button class="btn" type="submit">'+copy("登记发布记录","Record publication")+'</button><output role="status"></output></form>';
+  const form=root.querySelector('form');
+  const request_key=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,"0")).join("");
+  form.onsubmit=async event=>{
+    event.preventDefault();
+    const button=form.querySelector("button");
+    if (button.disabled) return;
+    button.disabled=true;
+    try {
+      const updated=await get("research-publications",{...Object.fromEntries(new FormData(form)),id,request_key,
+        authorized:form.elements.authorized.checked,decision_version:data.decision_version});
+      publicationPanel(root,id,updated,get,esc);
+    } catch(error) {
+      form.querySelector("output").textContent=localMessage(error.message);
+    } finally {button.disabled=false;}
+  };
 }
 
 export async function reviewDecision(button,get,esc) {
@@ -252,12 +360,31 @@ export async function reviewDecision(button,get,esc) {
       button.remove();
       return;
     }
+    if (button.hasAttribute('data-observe-decision')) {
+      const result=await get('research-decisions?observe=1&id='+encodeURIComponent(button.dataset.observeDecision));
+      const r=result.market_reconciliation;
+      button.nextElementSibling.innerHTML='<p>'+copy("本期为保存窗口之后的等长观察期，上期为保存时的原值。仅反映同期变化，不能据此归因。","Current is the next equal window. Previous uses the saved figures. This comparison does not establish attribution.")+'</p>'+
+        '<small>'+esc(result.start_date+' – '+result.date)+' · '+copy("已观察","Observed")+' '+result.current.covered_days+'/'+result.days+
+        ' · '+copy("市场相符天数","Days reconciled")+' '+r.counts.matched+'/'+result.days+'</small>'+evidenceTable(result,esc);
+      return;
+    }
+    if (button.hasAttribute('data-publications')) {
+      const id=button.dataset.publications;
+      const data=await get('research-publications?id='+encodeURIComponent(id));
+      publicationPanel(button.nextElementSibling,id,data,get,esc);
+      return;
+    }
     const result = await get('research-decisions?id='+encodeURIComponent(button.dataset.compareDecision));
-    const message = !result.current ? '当前窗口已无此商品记录。' : result.changed ? '依据已更新' : '与保存时一致';
+    const message = !result.current ? '当前窗口已无此商品记录。' : result.changed ? '依据已更新' :
+      copy('量价与视频摘要未变','Price, volume and video summary unchanged');
+    const refs = Object.entries(result.references||{}).map(([key,ref])=>referenceLabel(key,ref||{index:key.split(':')[1]}));
     button.nextElementSibling.innerHTML = '<p data-ui-label>' + localMessage(message) + '</p>' +
+      '<small>'+copy("附加复核项","Additional checks")+' · '+esc(refs.join(' / ')||copy("无","None"))+'。'+
+      copy("未引用的评价、退款和市场对账不参与比较。","Unselected reviews, refunds and market checks were not compared.")+'</small>'+
       (result.current ? '<p>'+copy('当前覆盖与市场对账','Current coverage and market checks')+'</p>'+
         marketRisk({decision_evidence:result.current,market_reconciliation:result.market_reconciliation},esc) : '')+
-      (result.changed && result.current ? evidenceTable(result.current,esc)+videoEvidence(result.current,esc) : '');
+      (result.changed && result.current ? evidenceTable(result.current,esc)+videoEvidence(result.current,esc) : '')+
+      changeList(result.changes,esc);
   } catch (err) {
     button.textContent = localMessage(err.message);
   } finally { button.disabled = false; }

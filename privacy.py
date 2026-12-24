@@ -70,6 +70,7 @@ def erase(db, uid, email):
     one=(uid,)
     db.execute("CREATE TABLE IF NOT EXISTS erased_workspaces(uid INTEGER PRIMARY KEY)")
     db.execute("INSERT OR IGNORE INTO erased_workspaces VALUES(?)",one)
+    remove("assistant_drafts","turn IN (SELECT t.id FROM assistant_turns t JOIN assistant_chats c ON c.id=t.chat WHERE c.uid=? OR c.owner=?)",(uid,uid))
     remove("assistant_turns","chat IN (SELECT id FROM assistant_chats WHERE uid=? OR owner=?)",(uid,uid))
     remove("assistant_chats","uid=? OR owner=?",(uid,uid))
     remove("support_messages","uid=? OR ticket IN (SELECT id FROM support_cases WHERE uid=?)",(uid,uid))
@@ -107,6 +108,7 @@ def erase(db, uid, email):
     remove("export_jobs","owner=? OR uid=?",(uid,uid))
     remove("research_entries","actor=?",one)
     remove("research_previews","actor=? OR owner=?",(uid,uid))
+    remove("decision_publications","actor=?",one)
     remove("research_decisions","owner=? OR author=?",(uid,uid))
     for table in ("favorites","ranking_presets","saved_topics","creator_contacts","monitors","alerts",
                   "api_minutes","partner_library","notification_preferences","research_permissions","research_runs",
