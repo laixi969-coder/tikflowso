@@ -188,6 +188,10 @@ async function main() {
     browser = await chromium.launch({ executablePath: process.env.CHROME_PATH });
     const page = await browser.newPage({ locale: 'zh-CN' });
     page.setDefaultTimeout(10000);
+    if (process.argv[2] === '--output-fixture') {
+      await require('./product_output.cjs')(base, page, post, process.argv[3], process.argv[4]);
+      return;
+    }
     await verify(base, page);
     await require('./remake_acceptance.cjs')(base, page);
   } finally {

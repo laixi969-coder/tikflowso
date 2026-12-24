@@ -13,6 +13,7 @@ import research_usage
 import server
 import studio
 import workspace as ws
+from remake.quality import script_timeline
 
 
 class OutputQuality(unittest.TestCase):
@@ -74,6 +75,23 @@ class OutputQuality(unittest.TestCase):
             self.assertEqual(len(bodies),len(prompts))
         for question in ("陶瓷杯可以离线使用吗？","这款有配套的托架吗？"):
             self.assertTrue(self.ask("生成脚本",skill="video_script",focus="mug",comments=question)["needs_input"])
+
+    def test_spoken_copy_fits_each_shot_without_camera_directions(self):
+        for key, checks in purchase.CHECKS.items():
+            for language, check in enumerate(checks):
+                with self.subTest(key=key, language=language):
+                    def t(zh, en):
+                        return (zh, en)[language]
+                    shots = script_timeline(purchase.draft(check,t))
+                    self.assertEqual([len(shots), shots[-1]["end"]], [4,15])
+                    copy = purchase.draft(check,t,community=True)
+                    spoken = " ".join(row["text"] for row in shots)
+                    self.assertNotRegex(copy + spoken, r"拍清|机位|放进画面|固定曝光|Film the|Frame the|in view")
+        check = purchase.CHECKS["case"][0]
+        cn = lambda zh,en: zh
+        self.assertIn("卡在槽口", purchase.draft(check,cn,community=True))
+        self.assertIn("真机", purchase.draft(check,cn))
+        self.assertTrue(self.ask("帮我写脚本",skill="video_script",focus="mug",comments="套上手机壳放得稳吗？")["needs_input"])
 
     def test_refusal_followup_and_explicit_prior_choice(self):
         for text in ("我不打算买了。","I never want to buy this again."):

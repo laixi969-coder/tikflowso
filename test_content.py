@@ -4,6 +4,7 @@ import base64
 import io
 import json
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 import zipfile
 
@@ -130,6 +131,47 @@ class ContentTests(unittest.TestCase):
             self.assertEqual(storage.save_draft(self.conn, self.user, {**r, **payload})["revision"], 2)
             with self.assertRaises(ws.RequestError):
                 storage.save_draft(self.conn, self.user, {**r, **payload})
+
+    def test_clip_review_and_frame_accurate_captioned_delivery(self):
+        folder = self.path.parent
+        source = Path("qa/samples/vision/two-shots.mp4")
+        clip = self.upload(bytes=base64.b64encode(source.read_bytes()).decode())
+        self.assertFalse(storage.lookup(self.conn, 1, clip)["details"]["audio"])
+        with self.assertRaises(ws.RequestError):
+            self.plan(clip)
+        with self.conn:
+            self.approve(clip)
+        still = self.upload()
+        strip = folder / "strip.png"
+        media.ff("-f", "lavfi", "-i", "color=red:s=720x320,drawbox=y=160:w=720:h=160:color=blue:t=fill",
+                 "-frames:v", "1", "-threads", "1", strip)
+        cues = [dict(start=0,end=4,text="看底边。"), dict(start=4,end=6,text="看托槽。")]
+        opts = dict(timeline=cues, subtitle_png=base64.b64encode(strip.read_bytes()).decode())
+        with self.assertRaisesRegex(ValueError,"每镜"):
+            self.plan(clip,**opts)
+        with self.assertRaisesRegex(ValueError,"第 2 镜"):
+            self.plan(clip,refs=[still,clip],**opts)
+        with self.assertRaisesRegex(ValueError,"字幕画幅"):
+            self.plan(clip,refs=[clip,still],timeline=cues,subtitle_png=self.server.photo)
+        q = self.plan(clip,refs=[clip,still],**opts)
+        result = self.finish(self.submit(q))
+        self.assertEqual(result["details"]["seconds"],6)
+        self.assertNotIn("subtitle_png",json.dumps(api.inventory(self.conn,self.user)))
+        with self.conn:
+            self.approve(result["id"])
+        zipped = api.archive(self.conn,self.user,{"ids":[result["id"]]})
+        with zipfile.ZipFile(io.BytesIO(zipped)) as archive:
+            self.assertIn("00:00:04,000 --> 00:00:06,000\n看托槽。",archive.read("01.srt").decode())
+            video = folder / "test.mp4"
+            video.write_bytes(archive.read("01.mp4"))
+        colors = media.run("ffmpeg", ["-v","error","-i",video,"-vf","crop=20:20:200:100,scale=1:1",
+                                     "-pix_fmt","rgb24","-f","rawvideo","-"]).stdout
+        self.assertEqual(len(colors), 6*24*3)
+        for i in range(6*24):
+            self.assertGreater(colors[3*i + (0 if i<4*24 else 2)], 220, f"frame {i}")
+        with self.assertRaisesRegex(ValueError,"已有字幕"):
+            self.plan(result["id"],refs=[result["id"],still],timeline=[dict(cues[0],end=6),dict(cues[1],start=6,end=8)],
+                      subtitle_png=opts["subtitle_png"])
 
     def test_passive_quote_and_review(self):
         self.cloud()

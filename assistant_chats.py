@@ -8,6 +8,7 @@ import source_policy
 import privacy
 import workspace as ws
 from workspace import check_actor
+from remake.quality import script_timeline
 
 
 def init(db):
@@ -121,6 +122,8 @@ def draft(db, user, params):
                          (ident,revision)).fetchone()
         if not row:
             raise LookupError("未找到已保存的稿件版本")
+        if target["skill"] == "video_script":
+            target["timeline"] = script_timeline(row["draft"])
         return {**target, "revision":revision, "draft":row["draft"]}
 
 

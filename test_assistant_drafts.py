@@ -9,6 +9,7 @@ import assistant_chats as chats
 import research_decisions
 import research_skills
 import source_policy
+import server
 import studio
 import workspace as ws
 
@@ -64,6 +65,27 @@ class ScriptHandoff(unittest.TestCase):
             self.ask("video_script",**link,comments="换一条")
         with self.assertRaises(LookupError):
             self.ask("video_script",chat=self.cue()["chat"],cue_turn=link["cue_turn"])
+
+    def test_only_saved_contiguous_dialogue_can_be_shared_as_captions(self):
+        script = self.ask("video_script", **self.cue())
+        target = dict(chat=script["chat"], turn=script["turn"])
+        original = "0–3 秒｜内部机位说明｜「到得了吗？」\n3–7 秒｜显示日期｜「先看看预计送达日。」"
+        chats.save_draft(self.db,self.writer,{**target,"revision":0,"draft":original})
+        draft = chats.draft(self.db,self.writer,{**target,"revision":1})
+        cues = draft["timeline"]
+        self.assertEqual(cues,[dict(start=0,end=3,text="到得了吗？"),dict(start=3,end=7,text="先看看预计送达日。")])
+        item = dict(**self.scope, kind="sequence", product="bag", language="zh-CN", timeline=cues,
+                    script_chat=target["chat"], script_turn=target["turn"], script_revision=1)
+        server.validate_content_links(self.db,self.writer,"quotes",{"items":[item]})
+        for bad in (dict(item, timeline=cues[::-1]), dict(item, kind="still"), {"timeline":cues}):
+            with self.assertRaises((ValueError,ws.RequestError)):
+                server.validate_content_links(self.db,self.writer,"quotes",{"items":[bad]})
+        with self.assertRaises(LookupError):
+            server.validate_content_links(self.db,self.peer,"quotes",{"items":[item]})
+        for revision, edited in enumerate((original.replace("3–7","4–7"),original.replace("3–7","2–7"),
+                                           original.replace("到得了吗", "超长口播"*10), "私密自由稿"), 1):
+            chats.save_draft(self.db,self.writer,{**target,"revision":revision,"draft":edited})
+            self.assertEqual(chats.draft(self.db,self.writer,{**target,"revision":revision+1})["timeline"],[])
 
     def test_reusing_a_private_cue_requires_both_grants_to_call_the_model(self):
         link = self.cue()

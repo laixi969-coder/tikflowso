@@ -18,6 +18,7 @@ from . import (
     platforms,
     quality,
     routes,
+    video_edits,
     works,
 )
 from .store import dumps, uid
@@ -81,6 +82,7 @@ def inventory(db, user):
         (owner, user["id"]),
     ):
         spec = json.loads(row["spec"])
+        spec.pop("subtitle_png", None)
         try:
             if spec["source"]:
                 ws.check_source(db, user, spec["source"])
@@ -138,6 +140,8 @@ def delivery(db, user, data, *, review=False):
         fields = [("所选 SKU", " ".join(a["sku"] for a in assets)),
                   *zip(("标题", "正文", "标签"), copy)]
         for page_no, a in enumerate(assets, 1):
+            for cue in a["details"].get("timeline", []):
+                fields.append((f"第 {page_no} 项 {cue['start']} 秒字幕", cue["text"]))
             for label in a["details"].get("labels", []):
                 x, y = label["box"][:2]
                 fields.append((f"第 {page_no} 页排字（左 {x}，上 {y}）", label["text"]))
@@ -176,11 +180,15 @@ def archive(db, user, data):
                     **{
                         k: a["details"][k]
                         for k in ("platform", "product", "scene", "width", "height", "seconds", "fps", "ai",
-                                  "date", "days", "language")
+                                  "date", "days", "language", "illustration")
                         if k in a["details"]
                     },
                 }
             )
+            if cues := a["details"].get("timeline"):
+                track = f"{i:02d}.srt"
+                z.writestr(track, video_edits.captions(cues, a["details"]["seconds"]))
+                manifest[-1]["subtitles"] = track
             if a["details"].get("kind") == "motion":
                 parent = store.authorize(db, ws.workspace(user), a["parents"][0], purpose="export")
                 still = f"{i:02d}-still.{EXT[parent['mime']]}"
@@ -329,7 +337,7 @@ def write(db, user, path, data):
             picture, details = page(db, user, {"id": data["import"], "index": data.get("index", -1)})
         else:
             raw = base64.b64decode(ws.ident(data.get("bytes"), 14 * 1024 * 1024), validate=True)
-            picture = cm.image(raw)
+            picture = cm.image(raw) if parents else cm.upload(raw)
             details = {"origin": store.text(data, "origin", 250, "本地上传")}
         db.execute("BEGIN IMMEDIATE")
         details.update(
@@ -364,7 +372,7 @@ def write(db, user, path, data):
         if details["source"]:
             ws.check_source(db, user, details["source"])
         return store.save_asset(
-            db, user, data, picture, details=details, parents=parents, reviewed=not parents
+            db, user, data, picture, details=details, parents=parents, reviewed=not parents and picture[1] != "video/mp4"
         )
     if path == "drafts":
         return store.save_draft(db, user, data)

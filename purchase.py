@@ -21,13 +21,13 @@ class Check:
 # One question per draft. These are checks a customer can make, not merchant promises.
 CHECKS = {
     "pump": (
-        Check("一次取用量", "按一下，出来多少？", "拍清泵头和接取的位置。",
+        Check("一次取用量", "按一下，出来多少？", "先把泵头按到底，看这一次的量。",
               "同样按到底，再看一次。", "你一次通常按几下？", "泵头结构或按压力度", "同款泵头连续按压与实际取量，不据此推断功效"),
-        Check("amount per pump", "How much in one pump?", "Frame the dispenser and receiving surface.",
+        Check("amount per pump", "How much in one pump?", "Press all the way down and check the amount.",
               "Repeat the same full press.", "How many presses do you use?", "pump design or pressure", "the actual dispenser and amount released on each full press")),
     "swatch": (
-        Check("薄涂与叠涂的色差", "多涂一层，颜色怎么变？", "窗边先薄涂，固定曝光。",
-              "在旁边叠涂，关掉滤镜。", "哪种深浅适合你？", "光源或底色", "同款在日光下的两次试色和包装色号"),
+        Check("薄涂与叠涂的色差", "多涂一层，颜色怎么变？", "靠窗先薄涂一层。",
+              "旁边涂两层，同一束光下比一比。", "哪种深浅适合你？", "光源或底色", "同款在日光下的两次试色和包装色号"),
         Check("color by layer", "What changes with another coat?", "Apply a light layer in daylight.",
               "Layer beside it without filters.", "Which depth suits you?", "lighting or base color", "the shade label and both swatches in matching daylight")),
     "resistance": (
@@ -37,9 +37,9 @@ CHECKS = {
               "Match each to the product guide.", "Check more than color.", "series-specific labeling", "band markings alongside the matching resistance guide")),
     "week": (
         Check("一周计划版面", "一周安排，要翻几页？", "摊开内页，写一周日程。",
-              "把周末也放进画面。", "最忙那天，够写吗？", "字迹大小或每日任务量", "俯拍周计划内页和同笔迹填写的示例，使用虚构日程"),
+              "周末两天，各有几行？", "最忙那天，够写吗？", "字迹大小或每日任务量", "俯拍周计划内页和同笔迹填写的示例，使用虚构日程"),
         Check("weekly layout", "A week on one page?", "Fill a sample week on the spread.",
-              "Keep the weekend in view.", "Room for your busiest day?", "handwriting or task count", "the weekly spread with a fictional example in consistent handwriting")),
+              "How many lines for each weekend day?", "Room for your busiest day?", "handwriting or task count", "the weekly spread with a fictional example in consistent handwriting")),
     "volume": (
         Check("日常饮用量", "早上这杯，换杯装得下吗？", "把常喝的量倒进量杯，看看刻度。",
               "倒进新杯，看杯沿和剩余量。", "你习惯留多少空？", "杯口宽度或留空习惯",
@@ -70,23 +70,23 @@ CHECKS = {
               "matching close-ups of the inside before and after washing under equal light, with steep time")),
     "leak": (
         Check("密封条件", "拧紧杯盖，还会漏水吗？", "先对准型号，看看密封圈。",
-              "按说明检查，拍清杯口。", "看清适用条件再选。", "装配或摆放方式",
+              "按说明检查杯口有没有水迹。", "看清适用条件再选。", "装配或摆放方式",
               "同款带盖实物、密封圈与说明允许的常温水检查全过程，无盖款不演示密封"),
         Check("lid seal", "Does the lid leak?", "Check the model and seal first.",
-              "Film the rim during the specified check.", "Check the limits before choosing.", "assembly or orientation",
+              "Check the rim for drips as directed.", "Check the limits before choosing.", "assembly or orientation",
               "the fitted lid and seal during a permitted room-temperature water check. Skip for lidless cups")),
     "battery": (
         Check("续航条件", "通勤一趟，要用多少电？", "记下起始电量和使用模式。",
               "到站对照时间和剩余电量。", "你的设置一样吗？", "音量、模式或电池状态",
               "同一设备同模式下起止时间与电量的实拍记录，不外推整机续航"),
-        Check("battery use", "How much charge for one commute?", "Show the starting charge and settings.",
+        Check("battery use", "How much charge for one commute?", "Note the starting charge and settings.",
               "Check time and charge on arrival.", "Same settings as yours?", "volume, mode or battery condition",
               "start and end times and charge on the same device and settings, without inferring full battery life")),
     "case": (
-        Check("带壳适配", "带着手机壳，放得稳吗？", "先看手机和壳的厚度。",
-              "侧面拍清支点和接触面。", "和你的手机对一下。", "手机宽度与支架角度", "同型号手机带壳放上支架时的侧面接触点"),
-        Check("case clearance", "Will it fit with the case on?", "Check the phone and case thickness.",
-              "Show side contact with the stand.", "Compare with your phone.", "phone width or stand angle", "a side view of the phone and case resting on the stand")),
+        Check("带壳适配", "套上厚壳，手机还能放稳吗？", "先量手机底边，记得把壳算上。",
+              "再比托槽内宽，卡住就换宽些的。", "放到底后，轻点真机屏幕看晃不晃。", "手机宽度与支架角度", "同型号手机带壳放上支架时的侧面接触点"),
+        Check("case clearance", "Will it fit with the case on?", "Measure the bottom edge with the case on.",
+              "If the edge catches, try a wider slot.", "Tap your screen. Does the phone wobble?", "phone width or stand angle", "a side view of the phone and case resting on the stand")),
     "identity": (
         Check("在重要场合表达自己的风格", "第一次见面，想给人什么印象？", "把它和你常用的那一件轮流搭上。",
               "让朋友各说一个印象。", "选更像自己的。", "场合要求或熟悉感", "同一场合下新旧搭配的全身对照"),
@@ -346,7 +346,9 @@ def select_check(items, t, name=""):
 
 
 def mismatched(check, name, category):
-    # Only interrupt an obvious mismatch. Unknown categories still get a useful draft.
+    # The case demonstration assumes a stand. A case alone does not imply one.
+    if check in CHECKS["case"] and not re.search(r"支架|托架|手机座|stand|holder|dock|mount", name, re.I):
+        return True
     return check in CHECKS["offline"] and bool(re.search(
         r"美妆个护|食品饮料|护肤|精华液|口红|咖啡|衬衫|陶瓷杯|马克杯|\b(?:serum|cosmetics|coffee|shirt|lipstick|mug|ceramic cup)\b",
         name + " " + (category or ""), re.I))
@@ -387,17 +389,51 @@ def verification(item, check, t, items):
              f"Verify {check.proof} first. Customer check · {check.action} {check.compare}")
 
 
+def gallery(check, name, t):
+    """Keep audience copy separate from camera directions on every page."""
+    if check in CHECKS["case"]:
+        pages = t((("带壳，放得下吗？", "挑手机支架，先看手机底边。", "带壳手机与支架同框，留出托槽"),
+                   ("先量带壳厚度", "手机和壳一起量，以底边最厚处为准。", "侧面近拍手机底边与壳边"),
+                   ("再比托槽内宽", "底边卡在槽口，就换个更宽的。", "侧拍底边入槽，保留前挡和靠背"),
+                   ("放得下，稳不稳？", "用真机试放，轻点屏幕看会不会晃。", "完整呈现手机、支架与底座")),
+                  (("Case on. Will it fit?", "Start at the bottom edge.", "Show the phone above the stand"),
+                   ("Measure with the case", "Find the thickest part of the bottom edge.", "Show the case in profile"),
+                   ("Check the slot", "If the edge catches, try a wider slot.", "Show the slot and both points of contact"),
+                   ("Does it wobble?", "Try your phone and tap the screen.", "Include the phone and base")))
+    else:
+        pages = zip((check.question, check.action, check.compare, check.next_step),
+                    ("",) * 4, t(("白底主图，三分之四机位保留型号", check.proof, "场景图，固定机位呈现同条件下的对照", "比例图，保留同款实物与适用条件"),
+                                  ("White packshot with the model visible", check.proof, "Show use under matched conditions", "Show the scale and limitations of this variant")))
+    intro = t(f"系列图拍摄提示词 · 以 {name} 的授权实物图为参考，四图保持同款、颜色和标识。上方留白，标题另排。仅标注核实的实测值。生成图不得作为效果证据。",
+              f"Image series · Use a licensed reference of {name}. Preserve the variant, color and marks. Leave space above for type. Add only verified measurements. Generated images do not prove performance.")
+    return "\n".join([intro, *(f"{i}. {shot} ｜ " + " ｜ ".join(filter(None, (title, sub)))
+                                  for i, (title, sub, shot) in enumerate(pages, 1))])
+
+
 def draft(check, t, *, name="", community=False, seconds=15):
     name = name if len(name) <= 50 and usable_copy(name) and "\n" not in name else ""
+    if community and check in CHECKS["case"]:
+        return t(f"买{name or '手机支架'}前，别只看裸机厚度。手机套上壳，量一下底边最厚的地方，再跟支架托槽的内宽比一比。"
+                 "如果底边卡在槽口，就换个更宽的。能落到底，再用自己的手机试试，轻点屏幕会不会晃？",
+                 f"Shopping for {name or 'a phone stand'}? Measure the thickest part of the bottom edge with your case on. "
+                 "Compare it with the inside width of the slot. If the edge catches, try a wider slot. "
+                 "Once the phone sits flush, tap the screen and check for wobble.")
     if community:
         lead = t(f"挑{name}时，", f"Considering {name}? ") if name else ""
         return lead + t("", " ").join([check.question, check.action, check.compare, check.next_step])
     boundaries = (0, 3, 9, 12, 15) if seconds == 15 else (0, 3, 12, 20, 25)
-    actions = t((f"近景展示{name or '所选款'}与{check.topic}相关的细节，授权音乐起",
-                 f"展示{check.proof}，音乐压低", f"固定机位拍对照，{check.compare}", "保留实际结果和适用条件"),
-                (f"Frame {name or 'the variant'} for {check.topic}, start licensed music",
-                 f"Show {check.proof}, lower music", f"Hold the camera still. {check.compare}", "Hold on the actual result and conditions"))
-    if check in CHECKS["volume"]:
+    actions = t((f"近景展示{name or '所选款'}与{check.topic}相关的细节",
+                 f"展示{check.proof}", f"固定机位拍对照，{check.compare}", "保留实际结果和适用条件"),
+                (f"Frame {name or 'the variant'} for {check.topic}",
+                 f"Show {check.proof}", f"Hold the camera still. {check.compare}", "Hold on the actual result and conditions"))
+    if check in CHECKS["case"]:
+        if seconds == 15:
+            boundaries = (0, 3, 7, 11, 15)
+        actions = t((f"{name or '手机支架'}与带壳手机同框，底边悬在托槽上方", "转到侧面，近看壳边与手机叠在一起的厚度",
+                     "沿靠背放下手机，侧拍底边与托槽的接触位置", "回到全景，保留底座和手机，示意画面不作稳定性结论"),
+                    (f"Hold the phone in its case above {name or 'the stand'}", "Show the combined thickness at the bottom edge in profile",
+                     "Lower the phone into the slot, keeping the contact point visible", "Pull back to include the base. An illustration cannot verify stability"))
+    elif check in CHECKS["volume"]:
         actions = t((f"常用杯和{name or '目标杯'}齐平侧拍", "常温水装到日常水位，倒入量杯，平视刻度",
                      "同一份水倒进目标杯，接近杯沿即停", "量杯和目标杯同框，保留实际余量"),
                     (f"Line up a familiar cup and {name or 'the target cup'}", "Measure a usual pour of water at eye level",
@@ -442,7 +478,7 @@ def with_voiceover(draft, reply):
         return ""
     spoken = []
     for shot, line in zip(shots, lines):
-        if not line or re.search(r"^\d|[|｜:：]|画面|配乐|口播|voiceover|music", line, re.I):
+        if not line or re.search(r"^\d|[|｜:：]|画面|配乐|口播|镜头|拍清|机位|特写|voiceover|music|close.up|camera", line, re.I):
             return ""
         opening, closing = ("「","」") if shot.endswith("」") else ("“","”")
         prefix, _, original = shot.rpartition(opening)
@@ -546,6 +582,9 @@ def creative(tool, text, english):
     name = brief_name(text)
     check = check_for(topic(text), name, t)
     if mismatched(check, name, ""):
+        if check in CHECKS["case"]:
+            return t("请核对商品是否为带托槽的手机支架，再描述带壳试放的要求。",
+                     "Confirm this is a phone stand with a slot before planning a case fit check.")
         return t("请确认商品名和断网测试是否对应。", "Check that offline operation applies to this product.")
     if tool == "promotion":
         seconds = 15 if re.search(r"(?<!\d)15\s*(?:秒|s)", text, re.I) else 25

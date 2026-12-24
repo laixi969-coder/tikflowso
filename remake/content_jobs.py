@@ -1,5 +1,6 @@
 """Immutable quotes, quota admission and restartable item-level creative jobs."""
 
+import base64
 from contextlib import closing
 import hashlib
 import json
@@ -12,7 +13,7 @@ from urllib.parse import urlsplit
 import control_settings
 import model_spend
 import workspace as ws
-from . import content_media as cm, media, models, platforms, works
+from . import content_media as cm, media, models, platforms, quality, works
 from .content_store import authorize, content, research_fields, save_asset, text
 from .store import dumps, uid, using
 
@@ -89,6 +90,16 @@ def spec_for(data):
         if type(seconds) not in (int, float) or not 0.25 <= seconds <= 15:
             raise ValueError("每页时长应在 0.25 到 15 秒之间")
         spec["seconds"] = seconds
+    if kind == "sequence" and "timeline" in data:
+        cues = data["timeline"]  # Server has bound these to the author's saved revision.
+        if len(cues) != len(refs):
+            raise ValueError("每镜需要一项素材，请按脚本顺序选择")
+        png = ws.ident(data.get("subtitle_png"), 700000)
+        _, mime, info = cm.image(base64.b64decode(png, validate=True))
+        if mime != "image/png" or (info["width"], info["height"]) != (720, 160 * len(cues)):
+            raise ValueError("字幕画幅不符，请重新载入脚本")
+        spec.update(timeline=cues, subtitle_png=png, illustration=data.get("illustration") is True)
+        del spec["seconds"]
     if kind == "place":
         if data.get("confirmed") is not True:
             raise ValueError("请核验目标视频的再创作与交付权限")
@@ -121,6 +132,28 @@ def inputs(db, user, spec):
                 spec[key] = value
     if kind in LOCAL and spec["product"] and not spec["sku"]:
         raise ValueError("请选择商品款色或临时 SKU，再合成短片")
+    if cues := spec.get("timeline"):
+        fields = [("SKU", spec["sku"])]
+        positions = [64, 880]  # Leave space below for player controls.
+        for i, (a, cue) in enumerate(zip(assets, cues), 1):
+            length = cue["end"] - cue["start"]
+            if a["mime"] == "video/mp4" and abs(a["details"]["seconds"] - length) > 1/48:
+                raise ValueError(f"第 {i} 镜需 {length} 秒，当前片段为 {a['details']['seconds']} 秒，请更换或调整脚本")
+            fields.append((f"第 {i} 镜字幕", cue["text"]))
+            meta = a["details"]
+            if meta.get("timeline"):
+                raise ValueError(f"第 {i} 镜已有字幕，请选择原素材以免重复排字")
+            for label in meta.get("labels", []):
+                fields.append((f"第 {i} 页排字", label["text"]))
+                # Project the editor's box through the same fit-and-pad as media.VERTICAL.
+                scale = min(720 / meta["width"], 1280 / meta["height"])
+                _, y, _, h = label["box"]
+                top = (1280 - meta["height"] * scale) / 2 + y * scale
+                positions = [pos for pos in positions if top >= pos+160 or top + h*scale <= pos]
+        if not positions:
+            raise ValueError("字幕会遮挡页内文字，请调整排字位置或选择原图")
+        spec["subtitle_y"] = positions[0]
+        quality.consistent(fields)
     if kind == "motion" and spec["resolution"] not in sizes():
         raise ValueError("该清晰度尚未开放")
     if kind == "motion" and not spec["sku"]:
@@ -175,7 +208,7 @@ def quote(db, user, data):
     )
     return {
         "id": ident,
-        "items": plan,
+        "items": [{k:v for k,v in item.items() if k != "subtitle_png"} for item in plan],
         "remaining": remaining,
         "quota": sum(s["kind"] in ROUTES for s in plan),
     }
@@ -317,6 +350,7 @@ def run_one(connect):
             if isinstance(result, str):
                 message = result
             else:
+                spec.pop("subtitle_png", None)
                 record = {**spec, "rights": "export"}
                 output = save_asset(
                     db,

@@ -132,6 +132,9 @@ def validate_content_links(db,user,path,data):
         if not isinstance(record,dict):
             raise ValueError("请核对研究来源")
         linked = any(k in record for k in ("script_chat","script_turn","script_revision"))
+        timed = "timeline" in record or "subtitle_png" in record
+        if timed and (not linked or path != "quotes" or record.get("kind") != "sequence"):
+            raise ValueError("配时字幕需要已保存的分镜脚本")
         if not linked and "decision_id" not in record and "decision_version" not in record:
             continue
         scope = {k:record.get(k) for k in ("source","market","date","days")}
@@ -140,6 +143,10 @@ def validate_content_links(db,user,path,data):
         if linked:
             params = {k:record.get("script_"+k) for k in ("chat","turn","revision")}
             saved = assistant_chats.draft(db,user,params)
+            if timed:
+                if not saved.get("timeline") or saved["timeline"] != record.get("timeline"):
+                    raise ws.RequestError(409, "字幕与保存的口播不符，请重新载入稿件")
+                record["timeline"] = saved["timeline"]
             if (saved["scope"]!=scope or saved["product_id"]!=product or
                     saved.get("decision_id")!=decision.get("decision_id") or saved["locale"]!=record.get("language")):
                 raise ws.RequestError(409,"稿件与商品、研究窗口、判断或目标语言不符")

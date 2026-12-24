@@ -66,6 +66,31 @@ def check_length(text, seconds, label, *, caption=False):
         raise ValueError(f"{label}预计需要 {needed:.2f} 秒，超出 {needed-seconds:.2f} 秒，请精简文字或延长时长")
 
 
+def script_timeline(draft):
+    """Read only continuous, quoted dialogue. Free-form edits remain private drafts."""
+    rows = []
+    elapsed = 0
+    for line in draft.strip().splitlines():
+        match = re.fullmatch(r'\s*(\d{1,3})\s*[-–]\s*(\d{1,3})\s*(?:秒|s)\s*[｜|][^｜|]+[｜|]\s*(.+?)\s*', line)
+        if not match:
+            return []
+        start, end = map(int, match.groups()[:2])
+        quoted = match[3]
+        if (start != elapsed or not 1 <= end-start <= 15 or len(rows) >= 20
+                or quoted[0]+quoted[-1] not in ("「」", "“”", '""')):
+            return []
+        text = quoted[1:-1].strip()
+        if not text or len(text) > 150 or re.search(r"[｜|「」“”]", text):
+            return []
+        try:
+            check_length(text, end-start, "口播")
+        except ValueError:
+            return []
+        rows.append({"start":start, "end":end, "text":text})
+        elapsed = end
+    return rows
+
+
 def check_caption(dialogue, text, label):
     consistent([("口播", dialogue), (label, text)])
     # Reject changes of polarity in an otherwise identical sentence. Short,

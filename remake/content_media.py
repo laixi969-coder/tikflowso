@@ -1,5 +1,6 @@
 """Media operations for the content studio. Provider responses are untrusted media."""
 
+import base64
 import json
 import re
 import tempfile
@@ -79,6 +80,27 @@ def image(raw):
             "-",
         )
     return raw, mime, info
+
+
+def upload(raw):
+    """Keep only bounded silent video, stripping extra tracks and container metadata."""
+    if raw[4:8] != b"ftyp":
+        return image(raw)
+    if len(raw) > IMAGE_LIMIT:
+        raise ValueError("每个视频最多 10 MiB")
+    with tempfile.TemporaryDirectory() as temp:
+        src, out = Path(temp) / "source.mp4", Path(temp) / "clip.mp4"
+        src.write_bytes(raw)
+        duration, _ = media.movie(src, max_duration=15)
+        media.ff("-xerror", "-protocol_whitelist", "file", "-f", "mov", "-i", src,
+                 "-map", "0:v:0", "-map_metadata", "-1", "-map_chapters", "-1", "-an",
+                 "-vf", "fps=24,scale='min(1920,iw)':'min(1920,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2",
+                 "-frames:v", "360", "-t", str(duration), *media.ENCODE, "-crf", "17",
+                 "-maxrate", "5000k", "-bufsize", "5000k", "-movflags", "+faststart", out)
+        info = probe(out, "mov")
+        if abs(info["seconds"] - duration) > 1/24:
+            raise ValueError("片段音画时长不一致或画面不完整，请检查源视频")
+        return media.bounded_file(out, IMAGE_LIMIT), "video/mp4", info
 
 
 def image_url(value, depth=0):
@@ -297,11 +319,14 @@ def assemble(folder, blobs, spec, original=None):
         span = (edges[index+1]-edges[index]) / 24 if index >= 0 else None
         if start > 0:
             clips.append((src, 0, start))
+    cues = spec.get("timeline")
     lengths = []
     for i, (blob, mime) in enumerate(blobs):
         src = folder / f"asset{i}"
         src.write_bytes(blob)
-        if mime.startswith("video"):
+        if cues:
+            lengths.append(cues[i]["end"] - cues[i]["start"])
+        elif mime.startswith("video"):
             actual = probe(src, "mov")["seconds"]
             if original and span and actual + 1 / 48 < span:
                 raise ValueError("片段短于目标镜头，请调整分镜时长或改为追加")
@@ -352,7 +377,18 @@ def assemble(folder, blobs, spec, original=None):
             ]
         )
         filters.append(f"[{i}:v]setpts=PTS-STARTPTS,{media.VERTICAL},format=yuv420p[v{i}]")
-    filters.append("".join(f"[v{i}]" for i in range(len(clips))) + f"concat=n={len(clips)}:v=1:a=0[out]")
+    # A single browser-typeset strip keeps CJK glyphs available on fontless workers.
+    if cues:
+        strip = folder / "captions.png"
+        strip.write_bytes(base64.b64decode(spec["subtitle_png"], validate=True))
+        args.extend(["-protocol_whitelist", "file", "-f", "png_pipe", "-i", strip])
+        n = len(clips)
+        filters.append(f"[{n}:v]trim=end_frame=1,split={n}" + "".join(f"[p{i}]" for i in range(n)))
+        for i in range(n):
+            filters.append(f"[p{i}]crop=720:160:0:{160*i}[cap{i}]")
+            filters.append(f"[v{i}][cap{i}]overlay=0:{spec['subtitle_y']}:eof_action=repeat[cc{i}]")
+    label = "cc" if cues else "v"
+    filters.append("".join(f"[{label}{i}]" for i in range(len(clips))) + f"concat=n={len(clips)}:v=1:a=0[out]")
     media.ff(
         *args,
         "-filter_complex",
@@ -361,6 +397,8 @@ def assemble(folder, blobs, spec, original=None):
         "[out]",
         "-an",
         *media.ENCODE,
+        "-crf",
+        "18",
         "-maxrate",
         "2200k",
         "-bufsize",

@@ -1,3 +1,78 @@
+// Render text at export resolution in the browser, which has the author's fonts.
+function line(ctx, text, left, top, width, height, weight, min, color) {
+  const font = size => weight + ' ' + size + 'px "PingFang SC", "Microsoft YaHei", sans-serif';
+  ctx.font = font(100);
+  const size = Math.floor(Math.min(height * .85, 98 * width / ctx.measureText(text).width));
+  if (size < min) throw Error('文字过长，请精简后再排版');
+  ctx.font = font(size);
+  ctx.fillStyle = color;
+  ctx.textBaseline = 'middle';
+  ctx.fillText(text, left, top + height / 2);
+  return { text, box: [left, top, width, height] };
+}
+
+function heading(ctx, kicker, title, sub) {
+  if (!title) throw Error('请填写标题');
+  const { width, height } = ctx.canvas;
+  const unit = Math.min(width / 720, height / 920);
+  const pad = Math.round(unit * 48);
+  const span = width - 2 * pad;
+  let y = pad;
+  const shade = ctx.createLinearGradient(0, 0, 0, unit * 370);
+  shade.addColorStop(0, 'rgba(5,20,42,.94)');
+  shade.addColorStop(.58, 'rgba(5,20,42,.72)');
+  shade.addColorStop(1, 'rgba(5,20,42,0)');
+  ctx.fillStyle = shade;
+  ctx.fillRect(0, 0, width, unit * 370);
+  const labels = [];
+  function add(text, h, weight, min, color) {
+    if (!text) return;
+    const block = Math.round(h * unit);
+    labels.push(line(ctx, text, pad, y, span, block, weight, Math.max(8, min * unit), color));
+    y += block + Math.round(9 * unit);
+  }
+  add(kicker, 28, 600, 19, '#ffbc81');
+  add(title, 74, 700, 36, '#fff');
+  add(sub, 36, 500, 23, '#f2f7ff');
+  return labels;
+}
+
+export function subtitleStrip(cues, illustration, language) {
+  const canvas = document.createElement('canvas');
+  canvas.width = 720;
+  canvas.height = 160 * cues.length;
+  const ctx = canvas.getContext('2d');
+  cues.forEach(({text}, index) => {
+    const y = index * 160;
+    ctx.fillStyle = 'rgba(7,22,43,.88)';
+    ctx.beginPath();
+    ctx.roundRect(36, y + 4, 632, 140, 18);
+    ctx.fill();
+    const note = illustration ? (language === 'en-US' ? 'Illustration only    ' : '结构示意    ') : '';
+    const count = note + (index + 1) + ' / ' + cues.length;
+    ctx.font = '600 100px "PingFang SC", "Microsoft YaHei", sans-serif';
+    if (ctx.measureText(text).width * .31 <= 564) {
+      line(ctx, count, 62, y + 24, 578, 28, 600, 20, '#ffbc81');
+      line(ctx, text, 62, y + 63, 578, 56, 600, 27, '#fff');
+      return;
+    }
+    // Balance two lines at a word or CJK boundary. Never truncate a condition or unit.
+    const words = Array.from(new Intl.Segmenter(language, {granularity:'word'}).segment(text));
+    let best = Infinity, lines;
+    for (const {index:cut} of words.slice(1)) {
+      const pair = [text.slice(0,cut).trim(), text.slice(cut).trim()];
+      if (/^[，。？！、,.?!]/.test(pair[1])) continue;
+      const width = Math.max(...pair.map(s => ctx.measureText(s).width));
+      if (width < best) [best, lines] = [width, pair];
+    }
+    if (best * .27 > 564) throw Error('第 ' + (index + 1) + ' 镜字幕超过两行，请精简口播后重新保存');
+    line(ctx, count, 62, y + 13, 578, 28, 600, 20, '#ffbc81');
+    const block = Math.min(42, Math.floor(578 * 115 / best));
+    lines.forEach((str,i) => line(ctx, str, 62, y + 48 + 42*i, 578, block, 600, 26, '#fff'));
+  });
+  return canvas.toDataURL('image/png').split(',')[1];
+}
+
 // Destructive edits only affect the working canvas. A save creates a new asset.
 export async function editImage(host, asset, options, { esc, url, save }) {
   const dialog = document.createElement('dialog');
@@ -16,6 +91,10 @@ export async function editImage(host, asset, options, { esc, url, save }) {
     '<div class="ct-line"><button class="btn" data-act="crop">裁切</button><button class="btn" data-act="rotate">旋转 90°</button><button class="btn" data-act="undo">撤销</button></div>' +
     '<label>文字或底色<input type="color" value="#ffffff"></label><button class="btn" data-act="fill">填充选区</button>' +
     '<label>标题、规格或价格<input name="copy" maxlength="150"></label><button class="btn" data-act="type">在选区排字</button>' +
+    '<details><summary>图文页头 · 使用上方标题</summary>' +
+    '<label>栏目或页码（可选）<input name="kicker" maxlength="70"></label>' +
+    '<label>副标题（可选）<input name="subhead" maxlength="100"></label>' +
+    '<button class="btn" data-act="heading">在顶部排版</button> 排版后请检查主体有无遮挡，可撤销。</details>' +
     '<small>点击已排文字可定位选区。改字先填充原选区，再排新字。原图印字需人工核对。</small><div data-labels class="ct-line"></div>' +
     '<label>商品、Logo 或其他图层<select>' +
     options.map((a) => '<option value="' + a.id + '">' + esc(a.name) + '</option>').join('') +
@@ -157,6 +236,10 @@ export async function editImage(host, asset, options, { esc, url, save }) {
             return {text,box:[l,t,Math.min(x+w,Math.ceil(left+(a+u)*scale))-l,
               Math.min(y+h,Math.ceil(top+(b+v)*scale))-t]};
           }));
+        }
+        if (action === 'heading') {
+          const values = ['kicker', 'copy', 'subhead'].map(key => dialog.querySelector('[name=' + key + ']').value.trim());
+          nextLabels = labels.concat(heading(c, ...values));
         }
         if (action === 'type') {
           const str = dialog.querySelector('[name=copy]').value.trim();

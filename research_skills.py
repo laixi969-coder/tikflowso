@@ -31,7 +31,7 @@ SKILLS = {
     "video_script": ("content", "products", "sales", "15 秒带货视频脚本", "15-second product video script",
                     "为候选商品写 15 秒脚本，包含开场三秒、分镜、口播和配乐提示。", "Draft a 15-second product video with a three-second hook, timed shots, voiceover and music cues."),
     "image_prompts": ("content", "products", "sales", "商品系列图提示词", "Product image series prompts",
-                      "为商品写四组主图提示词，覆盖白底、细节、场景和尺寸展示。", "Write four image prompts covering a packshot, detail, use scene and scale reference."),
+                      "围绕顾客关心的问题，为商品写四页图文的画面提示和页内文案。", "Write four product image briefs with separate shot directions and shopper-facing copy."),
     "community": ("content", "products", "sales", "社区推广短文", "Community promotion copy",
                   "撰写社区推广短文，包含互动问题、可核实的商品信息和行动提示。", "Write a short community post with a question, a verifiable product detail and a call to action."),
     "shop_plan": ("operations", "shops", "sales", "店铺全周期运营计划", "Full-cycle shop plan",
@@ -329,8 +329,7 @@ def analyze(db, data, scope, english, *, require_product=False):
                            f"Quote request · Ask {name} for fees, commission, sample and usage rights. Track orders and returns by link."))
     elif key == "image_prompts":
         lines.append("")
-        lines.append(t(f"系列图拍摄提示词 · 以 {name} 的授权实物图为参考，四图保持同款、颜色和标识。\n1. 白底主图，三分之四机位，保留型号。\n2. 细节图，近拍{check.proof}。\n3. 场景图，{check.action}留出文字区。\n4. 实物比例与尺寸图，{check.compare}仅标注核实的实测值。生成图不得作为效果证据。",
-                       f"Image series · Use a licensed reference of {name}. Preserve the variant, color and marks.\n1. White packshot with the model visible.\n2. Detail: {check.proof}.\n3. In use: {check.action} Leave room for copy.\n4. Scale: {check.compare} Add only verified measurements. Generated images do not prove performance."))
+        lines.append(purchase.gallery(check, name, t))
     elif key == "shop_plan":
         products=relation("products")
         orders, refunds = number(lead["orders"]), number(lead["refund_units"])

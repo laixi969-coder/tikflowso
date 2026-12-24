@@ -1,4 +1,4 @@
-import { editImage } from './content-editor.js';
+import { editImage, subtitleStrip } from './content-editor.js';
 
 const base = 'content-remakes';
 const url = (id) => '/api/' + base + '/file?id=' + encodeURIComponent(id);
@@ -110,7 +110,7 @@ export async function renderContent(root, c, { get, esc, download }) {
         ${input('授权截止（可选）', 'expires', '', 'type="date"')}
       </div>
       <label class="ct-check"><input type="checkbox" name="consent">我已核实所选市场、素材及肖像的使用权限</label>
-      <label class="ct-drop">拖入或选择实拍、参考图、品牌素材<input type="file" name="files" accept="${fileTypes}" multiple><small>JPG / PNG / WebP　每张 10 MiB，合计 50 MiB</small></label>
+      <label class="ct-drop">拖入或选择图片、实拍片段、品牌素材<input type="file" name="files" accept="${fileTypes},video/mp4" multiple><small>JPG / PNG / WebP / MP4　每项 10 MiB，合计 50 MiB。视频限 1–15 秒，导入后仅保留静音画面，审核后可用于合成</small></label>
       ${btn('upload', '上传到当前市场', true)}
       <details><summary>从图文分享链接提图</summary>
         ${multi('小红书、抖音或 TikTok 图文', 'link', '粘贴授权分享链接')}
@@ -145,6 +145,11 @@ export async function renderContent(root, c, { get, esc, download }) {
       </div>
       <div class="tf-form" data-tab="gallery" hidden>
         ${input('对外标题（可留空）', 'publicTitle') + multi('图文正文', 'body', '在此改写商品卖点、步骤和规格') + input('标签', 'tags') + input('每张静图展示秒数', 'seconds', '3', 'type="number" min="0.25" max="15" step="0.25"')}
+        <div data-timing hidden>
+          <label class="ct-check"><input type="checkbox" name="timed">按已保存脚本配时，将口播写入共享视频和交付包字幕</label>
+          <small data-timing-note></small>
+          <label class="ct-check" hidden><input type="checkbox" name="illustration">标明结构示意</label>
+        </div>
         <label class="ct-check"><input type="checkbox" name="checkCopy">已核对商品、页内文字、标题、正文及标签的语言、规格、价格和事实依据</label>
         <label class="ct-check"><input type="checkbox" name="checkOrder">已按交付顺序复核所选版本</label>
         <div class="ct-line">${btn('review-delivery', '确认交付文案')}<small data-review-status></small></div>
@@ -180,6 +185,7 @@ export async function renderContent(root, c, { get, esc, download }) {
     return record;
   };
   async function loadScript(data) {
+    field('timed').checked = field('illustration').checked = false;
     script = null;
     linked = {};
     linkedProduct = val('product');
@@ -198,13 +204,26 @@ export async function renderContent(root, c, { get, esc, download }) {
     field('language').value = script.locale;
     Object.assign(linked, {script_chat: script.chat, script_turn: script.turn, script_revision: script.revision});
   }
+  function timing() {
+    field('seconds').disabled = field('timed').checked;
+    field('illustration').closest('label').hidden = !field('timed').checked;
+  }
   function showScript() {
     const box = q('[data-confirmed-script]');
     box.hidden = !sameTarget() || !script || script.locale !== val('language');
+    const available = !box.hidden && script.skill === 'video_script';
+    q('[data-timing]').hidden = !available;
+    const cues = available && script.timeline;
+    field('timed').disabled = !cues?.length;
+    if (!cues?.length) field('timed').checked = false;
+    q('[data-timing-note]').textContent = cues?.length ?
+      cues.length + ' 镜，共 ' + cues.at(-1).end + ' 秒。按顺序每镜选一项。静图自动配时，视频须等长。' :
+      '自动配时需要从第 0 秒开始的连续分镜，每行保留时间、画面、带引号的口播。请检查每镜字数和时长。';
+    timing();
     if (box.hidden) return box.replaceChildren();
     const community = script.skill === 'community';
     box.innerHTML = '<b>已保存' + (community ? '短文' : '脚本') + ' v' + script.revision + '</b> · ' +
-      esc(script.locale) + '<p>仅供本人查看。点击采用后，所选内容会填入方案，可随方案共享或提交生成。</p>' +
+      esc(script.locale) + '<p>仅供本人查看。采用的画面、正文可随方案共享或提交生成。勾选配时后，口播将随视频共享。</p>' +
       script.draft.split(/\n/).map((line,i) => '<div class="ct-line"><span data-source-text>' + esc(line) + '</span>' +
         (community || !line.trim() ? '' : '<button class="btn" data-do="use-shot" data-use-shot="' + i + '">采用画面</button>') + '</div>').join('') +
       (community ? btn('use-body','采用为图文正文') : '');
@@ -383,6 +402,7 @@ export async function renderContent(root, c, { get, esc, download }) {
       <div class="ct-compare">${[...originals, a].map((x) => `<figure>${thumb(x)}<figcaption>${esc(x.name)} · ${line(x)}</figcaption></figure>`).join('')}</div>
       <p>${esc([a.market, m.platform, m.product, m.origin, m.page ? '第 ' + m.page + ' 页' : '', m.scene, a.exported ? '首次导出 ' + new Date(a.exported * 1000).toLocaleString() : '', m.provider?.label, m.work ? '源作品 ' + m.work + ' v' + m.revision : '', a.expires ? '授权至 ' + a.expires : ''].filter(Boolean).join(' · '))}</p>
       <details><summary>制作记录与文件指纹</summary><p>${esc(m.prompt)}</p><code>${esc(a.digest)}</code></details>
+      ${(m.timeline || []).map(cue => '<p>' + esc(cue.start + '–' + cue.end + ' 秒 · ' + cue.text) + '</p>').join('')}
       <p>${esc(m.labels?.map(x=>x.text).join(' · ') || '')}</p>
       ${a.reviews?.length ? '<details data-reviews><summary>最近质检记录</summary>' + a.reviews.map(x =>
         '<p>'+esc([new Date(x.reviewed*1000).toLocaleString(),x.mine?'本人':'团队成员',statuses[x.action],reasons[x.reason],x.note].filter(Boolean).join(' · '))+'</p>').join('')+'</details>' : ''}
@@ -474,6 +494,13 @@ export async function renderContent(root, c, { get, esc, download }) {
     };
     if (kind === 'analyse')
       return [{ ...baseSpec, refs: selected.slice(0, 1), roles: baseSpec.roles.slice(0, 1) }];
+    if (kind === 'sequence' && field('timed').checked) {
+      const cues = script.timeline;
+      if (list.length !== cues.length) throw Error('脚本共 ' + cues.length + ' 镜，请按顺序每镜选择一项素材');
+      const illustration = field('illustration').checked;
+      return [{ ...baseSpec, ratio:'9:16', timeline:cues, illustration,
+        subtitle_png:subtitleStrip(cues, illustration, val('language')) }];
+    }
     if (kind === 'sequence') return [{ ...baseSpec, seconds: Number(val('seconds')), ratio: '9:16' }];
     if (kind === 'place') {
       if (!field('placement').checked) throw Error('请核验目标视频的再创作与交付权限');
@@ -579,6 +606,8 @@ export async function renderContent(root, c, { get, esc, download }) {
             s,
             i,
           ) => `<label class="ct-check"><input type="checkbox" data-row="${i}" checked><span>${kinds[s.kind]} · ${esc(s.market)} · ${esc(s.name)} · ${esc(s.ratio)} ${s.kind === 'place' ? (s.index === -1 ? '追加到末尾' : '替换第 ' + (s.index + 1) + ' 镜') : s.kind === 'motion' ? esc(s.resolution) + ' · 4 秒计费 → 3 秒交付' : ''}
+      ${(s.timeline || []).map((cue, j) => '<small>' + esc(cue.start + '–' + cue.end + ' 秒 · ' +
+        find(s.refs[j])?.name + ' · ' + cue.text) + '</small>').join('')}
       <small>${esc(s.refs.map((r, j) => s.roles[j] + ' ' + find(r)?.name).join(' / '))}</small><small>${esc(s.prompt)}</small></span></label>`,
         )
         .join('')}
@@ -677,12 +706,12 @@ export async function renderContent(root, c, { get, esc, download }) {
   async function importFiles(remote) {
     const meta = auth(),
       files = remote ? [...q('[data-imports]').querySelectorAll('input:checked')] : [...field('files').files];
-    if (!files.length || files.length > 20) throw Error('一次请选择 1–20 张图片');
+    if (!files.length || files.length > 20) throw Error('一次请选择 1–20 项素材');
     if (
       !remote &&
       (files.some((f) => f.size > 10 * 1024 * 1024) || files.reduce((n, f) => n + f.size, 0) > 50 * 1024 * 1024)
     )
-      throw Error('单张最多 10 MiB，合计最多 50 MiB');
+      throw Error('单项最多 10 MiB，合计最多 50 MiB');
     const errors = [],
       added = [];
     let reused = 0;
@@ -703,7 +732,7 @@ export async function renderContent(root, c, { get, esc, download }) {
     selected.push(...added);
     await reload();
     message(
-      '已导入 ' + added.length + ' 张，其中复用 ' + reused + ' 张。' + errors.join('；'),
+      '已导入 ' + added.length + ' 项，其中复用 ' + reused + ' 项。' + errors.join('；'),
       !!errors.length,
     );
   }
@@ -917,7 +946,10 @@ export async function renderContent(root, c, { get, esc, download }) {
       return;
     }
     if (['retry', 'cancel', 'settle'].includes(action)) {
-      if (action === 'retry' && !t.resumable) return preview([t.spec]);
+      if (action === 'retry' && !t.resumable) {
+        const {timeline, illustration, language} = t.spec;
+        return preview([timeline ? {...t.spec, subtitle_png:subtitleStrip(timeline, illustration, language)} : t.spec]);
+      }
       if (
         action === 'settle' &&
         !confirm('请先确认平台账单及任务状态。本操作仅释放工作区次数，不会变更外部费用。')
@@ -943,6 +975,7 @@ export async function renderContent(root, c, { get, esc, download }) {
   };
   view.onchange = (e) => {
     const f = e.target;
+    if (f === field('timed')) timing();
     if (f.hasAttribute('data-role')) roles.set(f.closest('[data-id]').dataset.id, f.value);
     if (f === field('market')) {
       selected = [];
