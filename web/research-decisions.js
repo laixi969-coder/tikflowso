@@ -50,6 +50,26 @@ function marketRisk(data,esc) {
     '　'+esc(summary || copy('对账信息暂不可用','Reconciliation unavailable'))+'　'+copy('查看对账','View checks')+' →</a>';
 }
 
+function opportunity(data,esc) {
+  const s=data.decision_evidence, r=data.opportunity_context;
+  if (!r) return '';
+  const title = r.up_days==null?copy('缺日，先补齐两期记录','Incomplete periods. Fill missing days first.'):
+    (s.days>1 && r.peak_majority)?copy('单日贡献至少一半销量，先查当天活动','Half the sales or more on one day. Check promotions.'):
+    r.up_days+'/'+s.days+copy(' 天销量超过上期对应日',' days above the previous period');
+  const peers = r.median_growth==null?copy('样本不足，暂不比较','Too few peers to compare'):r.median_growth+'%';
+  const url=new URLSearchParams({source:s.source,market:s.market,date:s.date,days:s.days,kind:'videos',id:r.baseline_video});
+  return '<details class="evidence-help decision-sources" data-opportunity><summary>'+esc(title)+'</summary>'+
+    '<p>'+copy('本商品销量环比 ','Unit growth ')+(r.growth==null?'—':r.growth+'%')+
+    copy(' · 单日最高占比 ',' · Peak day share ')+(r.peak_share==null?'—':r.peak_share+'%')+'</p>'+
+    '<p>'+copy('同市场同品类，期末标价相差不超过 20%，两期完整且上期有销量。','Same market and category, closing price within 20%, full periods and prior sales. ')+
+    r.peer_count+copy(' 款的销量增幅中位数 ',' peers, median unit growth ')+peers+'</p>'+
+    '<p>'+copy('关联视频 ','Linked videos ')+s.video_count+copy(' 条，达人明确 ',' · Known creator ')+r.known_videos+
+    copy(' 条，单一达人最多 ',' · Most by one creator ')+(r.top_creator_videos||'—')+copy(' 条。投放、首发时间和留存待核。',' · Verify promotion, release date and retention.')+'</p>'+
+    (r.baseline_video?'<a href="#detail?'+esc(String(url))+'">'+copy('查看同款全期关联视频的播放量中间样本','View a mid-ranked linked video with full coverage')+
+      ' · '+r.baseline_views.toLocaleString(localeTag())+' →</a>':'')+'</details>';
+}
+
+
 export function changeSummary(s) {
   const a=s.current,b=s.previous;
   if ([a,b].some(p=>p.covered_days!==s.days || p.sales_exact==null || p.gmv==null)) return '';
@@ -169,7 +189,7 @@ export function decisionForm(data, esc) {
     source:s.source,market:s.market,date:s.date,days:s.days,...data.decisionContext}));
   return '<section class="panel" data-decision-panel><h2 data-ui-label>选品判断</h2>' +
     (summary ? '<p class="change-summary">'+esc(summary)+'</p>' : '') + marketRisk(data,esc) +
-    evidenceTable(s,esc) + videoEvidence(s,esc) + evidenceHelp(s,data.market_reconciliation,esc) +
+    evidenceTable(s,esc) + videoEvidence(s,esc) + opportunity(data,esc) + evidenceHelp(s,data.market_reconciliation,esc) +
     '<div class="reason-choices"><span>'+copy('用这款商品','Use this product')+'</span>'+
     '<a class="text-link" data-product-research href="'+research('opportunity')+'">'+copy('从评价找需求线索','Explore review evidence')+'</a>'+
     '<a class="text-link" data-product-creators href="'+research('creator_fit')+'">'+copy('筛选合作达人','Find relevant creators')+'</a>'+
@@ -309,21 +329,76 @@ function publicationPanel(root,id,data,get,esc) {
   const metrics={impressions:copy("曝光次数","Impressions"),clicks:copy("点击次数","Clicks"),orders:copy("下单笔数","Orders"),
     refund_units:copy("退款件数","Refunded units"),cost:copy("费用","Cost")+" · "+data.currency};
   const input=(label,key,attrs)=>'<label>'+esc(label)+'<input name="'+key+'" '+attrs+'></label>';
-  root.innerHTML='<p>'+copy("只登记本人已获授权的发布数据，缺失项留空。仅供本人观察，不能据此认定内容带来成交。",
-    "Enter only authorized records. Leave unknowns blank. Private observations do not establish attribution.")+'</p>'+
-    data.items.map(r=>'<p data-source-text>'+esc([r.platform,r.reference,r.version,r.published,r.asset?.name].filter(Boolean).join(" · "))+
-      '<br>'+Object.entries(metrics).map(([key,label])=>esc(label+' '+(r[key]??"—"))).join("　")+'</p>').join("")+
+  const extra={plays:copy('播放','Plays'),completed:copy('完播','Completed plays'),saves:copy('收藏','Saves'),shares:copy('分享','Shares'),
+    edit_minutes:copy('修改分钟数','Edit minutes')};
+  const fields={account:copy('账号代号','Account alias'),sku:'SKU',material:copy('原始素材版本','Source footage'),
+    topic:copy('选题','Topic'),hook:copy('开场','Opening'),cover:copy('封面','Cover'),script:copy('正文版本','Script')};
+  const rates={ctr:copy('点击率','CTR'),completion:copy('完播率','Completion'),order_rate:copy('订单 / 曝光','Orders / impressions'),
+    save_rate:copy('收藏 / 曝光','Saves / impressions')};
+  const format={gallery:copy('图文','Gallery'),video:copy('视频','Video'),live:copy('直播','Live')};
+  const traffic={organic:copy('自然','Organic'),paid:copy('付费','Paid')};
+  const outcomes={ready:copy('首版可发','Ready as shot'),reworked:copy('修改后发布','Revised'),abandoned:copy('弃用首版重做','Reshot')};
+  const select=(key,label,options,required='')=>'<label>'+label+'<select name="'+key+'" '+required+'><option value="">—</option>'+
+    Object.entries(options).map(([v,title])=>'<option value="'+v+'">'+title+'</option>').join('')+'</select></label>';
+  const numbers=list=>Object.entries(list).map(([key,label])=>input(label,key,'type="number" min="0" step="'+(key==="cost"?"0.01":"1")+'"')).join("");
+  function observation(r,index) {
+    const known={...metrics,...extra};
+    const info=[r.platform,r.reference,r.version,r.published,r.asset?.name].filter(Boolean);
+    const stats=Object.keys(known).filter(k=>r[k]!=null).map(k=>known[k]+' '+r[k]);
+    if (r.outcome) stats.push(outcomes[r.outcome]);
+    const rank=r.reach_rank;
+    if (rank) stats.push(copy('组内曝光排名 ','Impression rank ')+rank.from+(rank.from===rank.to?'':'–'+rank.to)+' / '+rank.count);
+    return '<section class="publication-item" data-source-text><strong>'+esc(info.join(" · "))+'</strong>'+
+      (r.hours?'<p>'+esc([r.account,r.sku,format[r.format],traffic[r.traffic],r.hours+' h'].join(' · '))+'</p><p>'+
+        esc(['topic','hook','cover','script','material'].map(k=>fields[k]+' '+r[k]).join('　'))+'</p>':'')+
+      '<p>'+esc(stats.join('　')||copy('等待数据','Waiting for results'))+'</p>'+
+      (r.hours?'<p>'+esc(Object.entries(r.rates).map(([k,v])=>rates[k]+' '+v+'%').join('　'))+'</p>'+
+        (r.comparisons||[]).map(c=>{
+          const d=c.deltas;
+          const caution=d.ctr>0 && (d.completion<0 || d.order_rate<0);
+          return '<div data-comparison><b>'+esc(copy('对比 ','Compared to ')+c.reference+' · '+fields[c.field]+' '+c.before+' → '+r[c.field])+
+            '</b><br>'+esc(Object.entries(d).map(([k,v])=>rates[k]+' '+(v>0?'+':'')+v).join('　')+copy('（百分点）',' (pp)'))+
+            (caution?'<br>'+copy('点击上升，后续表现回落。先核对开场是否兑现封面承诺。','More clicks, weaker downstream results. Check if the opening delivers on the cover.'):'')+'</div>';
+        }).join('')+'<button type="button" class="btn" data-reuse="'+index+'">'+copy('沿用条件登记下一版','Reuse settings for next version')+'</button>':'')+'</section>';
+  }
+  root.innerHTML='<p>'+copy("只登记本人已获授权的数据，未知留空。记录默认仅本人可见。","Enter authorized data only. Leave unknowns blank. Records are private by default.")+'</p>'+
+    data.items.map(observation).join("")+
     '<form class="publication-form">'+
     input(copy("平台","Platform"),"platform",'required maxlength="160"')+
-    input(copy("发布编号或链接","Post ID or link"),"reference",'required maxlength="160"')+
+    input(copy("平台唯一发布编号或链接","Unique post ID or link"),"reference",'required maxlength="160"')+
     input(copy("发布版本","Published version"),"version",'required maxlength="160"')+
-    input(copy("发布日期","Publication date"),"published",'type="date" required')+
+    input(copy("发布日期（UTC）","Published (UTC)"),"published",'type="date" max="'+new Date().toISOString().slice(0,10)+'" required')+
     (data.assets.length?'<label>'+copy("关联本人素材","Link my asset")+'<select name="asset_id"><option value="">—</option>'+
       data.assets.map(a=>'<option value="'+esc(a.id)+'">'+esc([a.name,a.sku,a.digest.slice(0,12)].join(" · "))+'</option>').join("")+'</select></label>':'')+
-    Object.entries(metrics).map(([key,label])=>input(label,key,'type="number" min="0" step="'+(key==="cost"?"0.01":"1")+'"')).join("")+
+    numbers(metrics)+
+    '<details><summary>'+copy('观看、分享与返工（可选）','Viewing, sharing and edits (optional)')+'</summary><div>'+
+    numbers(extra)+select('outcome',copy('拍摄后评估','After filming'),outcomes)+'</div>'+
+    '<label><input type="checkbox" name="share_quality"> '+copy('仅将成品评估和修改分钟数计入运营周报','Include only the assessment and edit time in the operations report')+'</label></details>'+
+    '<label class="publication-toggle"><input type="checkbox" data-compare> '+copy('记录创意版本，做单变量对照','Track versions and compare one change at a time')+'</label>'+
+    '<fieldset disabled hidden><legend>'+copy('保持其他条件相同，每次只改一个版本','Change one creative variable per comparison')+'</legend>'+
+    select('format',copy('类型','Format'),format,'required')+select('traffic',copy('流量','Traffic'),traffic,'required')+
+    input(copy('发布后小时数','Hours since post'),'hours','type="number" min="1" max="8760" step="1" required')+
+    Object.entries(fields).map(([k,v])=>input(v,k,'required maxlength="100"')).join('')+
+    '<small>'+copy('发布日期按 UTC 填写，点击按每次曝光去重。同一判断、账号、平台、SKU、类型、流量和时长内比较。原始素材相同，且仅选题、开场、封面或正文一项变化时显示差值。至少 10 条有曝光的记录才显示组内排名。仅供观察，不推断因果。','Use UTC and count one click per impression. Match decision, account, platform, SKU, format, traffic and window. Deltas require the same source material and one creative change. Impression rank requires 10 observations. Descriptive only.')+'</small></fieldset>'+
     '<label><input type="checkbox" name="authorized" required> '+copy("已获记录授权","Authorized to record")+'</label>'+
     '<button class="btn" type="submit">'+copy("登记发布记录","Record publication")+'</button><output role="status"></output></form>';
   const form=root.querySelector('form');
+  const comparison=form.querySelector('fieldset'), toggle=form.querySelector('[data-compare]');
+  toggle.onchange=()=>{comparison.disabled=comparison.hidden=!toggle.checked;};
+  for (const reuse of root.querySelectorAll('[data-reuse]')) reuse.onclick=()=>{
+    const row=data.items[Number(reuse.dataset.reuse)];
+    if([...new FormData(form).values()].some(Boolean) && !window.confirm(copy(
+      '清空当前未提交的数据，沿用所选版本的创作条件？','Clear unsaved fields and reuse the selected creative settings?')))return;
+    form.reset();
+    form.querySelector('output').textContent='';
+    form.querySelector('details').open=false;
+    toggle.checked=true;
+    toggle.onchange();
+    for (const k of ['platform','hours','format','traffic',...Object.keys(fields)]) form.elements[k].value=row[k];
+    form.elements.reference.focus();
+  };
+  for(const field of form.querySelectorAll('details input')) field.oninvalid=()=>field.closest('details').open=true;
+
   const request_key=Array.from(crypto.getRandomValues(new Uint8Array(16)),n=>n.toString(16).padStart(2,"0")).join("");
   form.onsubmit=async event=>{
     event.preventDefault();
@@ -332,7 +407,7 @@ function publicationPanel(root,id,data,get,esc) {
     button.disabled=true;
     try {
       const updated=await get("research-publications",{...Object.fromEntries(new FormData(form)),id,request_key,
-        authorized:form.elements.authorized.checked,decision_version:data.decision_version});
+        share_quality:form.elements.share_quality.checked,authorized:form.elements.authorized.checked,decision_version:data.decision_version});
       publicationPanel(root,id,updated,get,esc);
     } catch(error) {
       form.querySelector("output").textContent=localMessage(error.message);

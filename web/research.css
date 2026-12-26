@@ -199,3 +199,11 @@ a.public-brand,a.enter-board {display:none}
 .product-code {margin:0 9px;color:var(--muted);font-size:13px}
 .page-heading h1[data-source-text] {overflow-wrap:anywhere;font-size:clamp(21px,2.3vw,31px)}
 .page-heading>div:first-child {min-width:0}
+
+.publication-form :is(details,fieldset,.publication-toggle),.publication-form fieldset small {grid-column:1/-1;min-width:0}
+.publication-form fieldset:not([hidden]),.publication-form details div {display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,155px),1fr));gap:10px;padding:12px 0;border:0}
+.publication-form fieldset {margin:0}
+.publication-form summary,.publication-toggle {font-size:14px;font-weight:600;color:var(--green);cursor:pointer;padding:6px 0}
+.publication-item {padding:12px 0;margin:8px 0;border-bottom:1px solid var(--line);font-size:14px;line-height:1.65;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.publication-item p {margin:4px 0}
+.publication-item [data-comparison] {background:#eef5ee;color:#204c36;padding:10px 12px;border-left:3px solid #317556;margin:8px 0}

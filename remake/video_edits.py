@@ -3,6 +3,7 @@
 import hashlib
 import io
 from pathlib import Path
+from bisect import bisect_right
 import tempfile
 import zipfile
 
@@ -75,21 +76,23 @@ def captions(rows, duration, shots=()):
     last = 0
     edges = [round(t*1000/24) for t in media.timeline(s["seconds"] for s in shots)]
     for i, row in enumerate(rows, 1):
+        label = f"第 {i} 条字幕"
         if not isinstance(row, dict) or not isinstance(row.get("text"), str) or len(row["text"]) > 500:
-            raise ValueError("请检查字幕内容")
+            raise ValueError(f"请检查{label}的内容，最多 500 字")
         text = " ".join(row["text"].split())
         if not text:
             continue
         start, end = row.get("start"), row.get("end")
         if any(type(t) not in (float, int) or not 0 <= t <= duration + 0.05 for t in (start, end)):
-            raise ValueError("字幕超出成片时长")
+            raise ValueError(f"{label}超出成片时长")
         start, end = round(start * 1000), round(end * 1000)
         if not last <= start < end:
-            raise ValueError("字幕时间须按顺序且不能重叠")
-        label = f"第 {i} 条字幕"
+            raise ValueError(f"{label}时间须按顺序且不能重叠")
+        matches = [j for j in range(len(shots)) if edges[j] < end and edges[j+1] > start]
+        if matches:
+            label += "（第 " + "、".join(str(j+1) for j in matches) + " 镜）"
         quality.check_length(text, (end-start)/1000, label, caption=True)
-        dialogue = " ".join(s.get("dialogue", "") for j,s in enumerate(shots)
-                            if edges[j] < end and edges[j+1] > start)
+        dialogue = "\n".join(shots[j].get("dialogue", "") for j in matches).strip()
         if dialogue:
             quality.check_caption(dialogue, text, label)
         last = end
@@ -107,6 +110,13 @@ def deliver(project, ident, args):
     if args.get("confirmed") is not True:
         raise ValueError("请核验交付权限")
     demo = work["mode"] == "demo"
+    edges = work["frame_edges"]
+    # All renders are 24 fps. The UI selects a zero-based frame on the final
+    # movie, not a storyboard thumbnail. The first shot's midpoint skips fades.
+    frame = args.get("cover_frame", edges[1] // 2)
+    if type(frame) is not int or not 0 <= frame < edges[-1]:
+        raise ValueError("封面帧超出成片范围，请重新选取")
+    subtitle = captions(args.get("captions", []), edges[-1] / 24, work["shots"])
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
         src = folder / "source.mp4"
@@ -146,27 +156,37 @@ def deliver(project, ident, args):
             )
             src = target
         meta = probe(src, "mov")
-        subtitle = captions(args.get("captions", []), meta["seconds"], work["shots"])
         cover = folder / "cover.jpg"
-        media.ff("-i", src, "-frames:v", "1", "-q:v", "2", cover)
+        # Seek a quarter frame before the target timestamp to tolerate
+        # container timestamp rounding without sliding to the following frame.
+        media.ff("-ss", f"{max(0,frame-.25)/24:.6f}", "-i", src, "-frames:v", "1", "-q:v", "2", cover)
+        if not cover.is_file():
+            raise ValueError("无法读取所选封面帧，请重新选取")
         output = io.BytesIO()
         with zipfile.ZipFile(output, "w") as archive:
-            archive.writestr(
-                "preview.mp4" if demo else "video.mp4", media.bounded_file(src, 100 * 1024 * 1024)
-            )
+            files = {}
+            def write(name, data):
+                archive.writestr(name, data)
+                files[name] = hashlib.sha256(data).hexdigest()
+
+            write("preview.mp4" if demo else "video.mp4", media.bounded_file(src, 100 * 1024 * 1024))
             if subtitle:
-                archive.writestr("subtitles.srt", subtitle)
-            archive.writestr("voice.txt", "\n".join(s.get("dialogue", "") for s in work["shots"]))
-            archive.writestr("cover.jpg", cover.read_bytes())
+                write("subtitles.srt", subtitle.encode())
+            write("voice.txt", "\n".join(s.get("dialogue", "") for s in work["shots"]).encode())
+            write("cover.jpg", cover.read_bytes())
             archive.writestr(
                 "manifest.json",
                 dumps(
                     {
                         **meta,
                         "mode": "本地预览" if demo else "AI 生成",
+                        "revision": work["revision"],
                         "shots": len(work["shots"]),
                         "language": work.get("language"),
-                        "frame_edges": work["frame_edges"],
+                        "frame_edges": edges,
+                        "cover": {"frame": frame, "seconds": round(frame / 24, 6),
+                                  "shot": bisect_right(edges, frame)},
+                        "sha256": files,
                         "logo": bool(args.get("logo")),
                         "subtitles": bool(subtitle),
                     }

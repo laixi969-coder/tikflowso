@@ -2,6 +2,7 @@
 import json
 import sqlite3
 import unittest
+from datetime import date, timedelta
 
 import analytics
 import research_decisions as decisions
@@ -51,6 +52,68 @@ class SelectionQualityTests(unittest.TestCase):
         self.add([self.product(15,"large",sales=99,gmv=990)])
         self.assertEqual(overview()["market_checks"]["current"]["exceptions"],[])
         self.assertEqual(overview()["changes"]["gmv"],0)
+
+    def test_comparable_periods_require_full_days_matching_price_and_positive_baseline(self):
+        rows = [self.product(i,name,price=price,category=cat,sales=1 if i<9 else new)
+                for i in range(2,16) for name,price,cat,new in (
+                    ("cup",10,"home",3),("a",8,"home",1),("b",10,"home",2),("c",12,"home",3),
+                    ("cheap",7.99,"home",20),("other",10,"apparel",35))]
+        self.add(rows+[self.product(i,"clip"+str(j),kind="videos",views=j,creator_id="A",product_id="cup")
+                       for i in range(9,16) for j in range(1,4)])
+        def context():
+            s=self.detail()
+            return decisions.opportunity_context(self.db,decisions.evidence(self.db,s,"cup"),s["item"])
+        r=context()
+        self.assertEqual((r["up_days"],r["growth"],r["peer_count"],r["median_growth"]),(7,200,3,100))
+        self.assertEqual((r["baseline_video"],r["baseline_views"],r["top_creator_videos"]),("clip2",14,3))
+        self.db.execute("DELETE FROM analytics_daily WHERE id IN ('cup','b','clip2') AND date='2026-11-14'")
+        r=context()
+        self.assertEqual((r["up_days"],r["growth"],r["peer_count"],r["median_growth"],r["baseline_video"]),
+                         (None,None,2,None,None))
+        self.db.execute("UPDATE analytics_daily SET price_units=NULL WHERE id='cup'")
+        self.assertEqual(context()["peer_count"],0)
+
+    def test_compare_only_like_windows_and_report_only_first_voluntary_grade(self):
+        from remake import content_store
+        ws.init(self.db)
+        self.db.executescript(content_store.SCHEMA)
+        self.db.execute("INSERT INTO users(id,name,email) VALUES(1,'Owner','owner@example.test')")
+        self.user=ws.get_user(self.db,1)
+        self.add([self.product(15)])
+        version=decisions.evidence(self.db,analytics.scope_for(self.db,self.scope),"cup")["version"]
+        key=decisions.save(self.db,self.user,{**self.scope,"product":"cup","version":version,
+                                            "request_key":"first","reason":"Review"})
+        def submit(ident,**values):
+            record=dict(**key,request_key=ident,reference=ident,authorized=True,platform="Store",account="private",
+                        decision_version=version,version="v1",published=(date.today()-timedelta(days=5)).isoformat(),sku="s",
+                        topic="T",hook="H",script="S",material="M",cover="C",traffic="organic",
+                        format="video",hours=24,impressions=100,clicks=10,plays=50,completed=40,
+                        outcome="ready",edit_minutes=0)
+            return decisions.publications(self.db,self.user,{**record,**values},write=True)["items"][0]
+        for changes in (dict(hours=""),dict(account=""),dict(traffic="mixed"),dict(completed=51),dict(hours=-1),
+                        dict(published="9999-12-31"),dict(clicks=101)):
+            with self.assertRaises(ValueError):
+                submit("bad",**changes)
+        submit("1",share_quality=True,edit_minutes=None)
+        with self.assertRaises(ws.RequestError):
+            submit("dup",reference="1")
+        submit("later",reference="1",hours=48,share_quality=True,outcome="abandoned")
+        with self.assertRaises(ws.RequestError):
+            submit("change",reference="1",hours=72,cover="X")
+        for i,changes in enumerate([dict(hours=12),dict(traffic="paid"),dict(account="other"),dict(material="reshoot"),
+                                    dict(sku="other"),dict(script="S2"),dict(format="gallery")]):
+            self.assertNotIn("comparisons",submit("other"+str(i),cover="B",**changes))
+        submit("unknown",cover="incomplete",impressions=0,clicks=0,completed=None)
+        row=submit("2",cover="B",clicks=20,completed=30,share_quality=True,outcome="reworked",edit_minutes=8)
+        self.assertEqual(row["comparisons"],[dict(field="cover",reference="1",before="C",deltas={"ctr":10,"completion":-20}),
+            dict(field="script",reference="other5",before="S2",deltas={"ctr":10,"completion":-20})])
+        self.assertNotIn("reach_rank",row)
+        for i in range(8):
+            row=submit("extra"+str(i),impressions=500)
+        self.assertEqual(row["reach_rank"],{"from":1,"to":8,"count":12})
+        report=research_usage.publishing(self.db,0,2**62)[1]
+        self.assertEqual(report,dict(cohort="imported",graded=2,ready=1,reworked=1,abandoned=0,timed=2,median_minutes=4))
+
 
     def test_unrounded_breakout_boundary(self):
         self.add([self.product(i,name,kind="creators",sales=20,followers=150000,gmv=1000 if i<9 else amount)
@@ -158,10 +221,10 @@ class SelectionQualityTests(unittest.TestCase):
         options=decisions.publications(self.db,self.user,key)
         self.assertEqual([a["id"] for a in options["assets"]],["valid"])
         record={**key,"request_key":"pilot","authorized":True,"asset_id":"valid","decision_version":version,
-                "platform":"Store","reference":"post-001","version":"v2","published":"2026-11-16","cost":"4.21","orders":0}
+                "platform":"Store","reference":"post-001","version":"v2","published":(date.today()-timedelta(days=1)).isoformat(),"cost":"4.21","orders":0}
         def record_with(**changes):
             return decisions.publications(self.db,self.user,{**record,**changes},write=True)
-        for changes in ({"authorized":False},{"cost":"2.001"},{"clicks":-1},{"asset_id":[]},{"published":"invalid"}):
+        for changes in ({"authorized":False},{"cost":"2.001"},{"clicks":-1},{"asset_id":[]},{"published":"invalid"},{"published":"9999-12-31"}):
             with self.assertRaises(ValueError):
                 record_with(**changes)
         with self.assertRaises(ws.RequestError):

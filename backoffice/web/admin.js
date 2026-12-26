@@ -173,6 +173,9 @@ export async function renderAdmin(root, initialTab='dashboard'){
       '<h2>脚本和交付质量</h2>'+summary('quality',['首稿可拍 / 已评估','24 小时内合格下载 / 已满 24 小时','已审核且下载','每份合格交付成本 · USD','错款或规格不符','无法核验','标记采用'],
         r=>[rate(r.shootable,r.graded),rate(r.delivered,r.mature),r.qualified??0,usd(r.delivery_cost),r.mismatch??0,r.unverified??0,r.adopted??0])+
       '<p>首稿按首次打分周计，每条脚本只算一次。场景图、微动按提交周统计，24 小时合格下载率保留失败与放弃。交付成本分摊到当前审核通过且已下载的不同版本，账单不全时留空。最后三列按质检发生周分别统计去重素材，同一版本可同时计入多列。</p>'+
+      '<h2>发布前返工</h2>'+summary('publishing',['首版可发 / 已评估','修改后发布','弃用首版重做','记录用时','修改中位用时'],
+        r=>[rate(r.ready,r.graded),r.reworked,r.abandoned,r.timed,r.median_minutes==null?'—':r.median_minutes+' 分钟'])+
+      '<p>仅计自愿分享的成品评估和修改时长。按同一判断、登记人、平台和发布编号去重。评估和用时分别计入首次有效分享周，样本由用户自选。</p>'+
       '<h2>商品素材成本 · USD</h2>'+summary('production',['任务','当前通过或采用','已导出','已计量费用','待结或未知任务','每件通过素材成本'],
         r=>[r.jobs,r.approved,r.exported,usd(r.charged_micros),r.unsettled,usd(r.unit_micros)])+
       '<p>按场景图和微动提交周统计，取消除外。已计量费用包含失败与重试，按当前通过件数分摊。存在个人平台、在途、未计量任务或无通过件时，单件成本留空。审核、导出和结算进度会更新过往周报。</p></section>';

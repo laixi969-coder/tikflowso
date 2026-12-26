@@ -2,6 +2,118 @@ const stages={source:'原片拆解',analyzed:'出镜人物',board:'确认分镜'
 const shotTime=n=>Number(n).toFixed(1)+' s';
 const home='#creative?tool=remake';
 const workLink=id=>home+'&work='+encodeURIComponent(id);
+const ui=(zh,en)=>document.documentElement.lang.startsWith('en')?en:zh;
+const frameTime=n=>(n/24).toFixed(2)+' s';
+// Shot titles and camera instructions suggest where to look. The visible
+// candidates are decoded from the finished film, never from the storyboard.
+function coverFrames({shots,frame_edges:edges}){
+  const last=shots.length-1, frames=new Map();
+  const cues=[
+    [ui('结果','Result'),/结果|成品|效果|全貌|全身搭配|result|reveal|finished/i,last],
+    [ui('动作','Action'),/特写|细节|拉近|动作|试穿|演示|demo|action|close.up/i,Math.floor(shots.length/2)],
+    [ui('反差','Contrast'),/反差|对比|对照|差异|前后|contrast|compar|before/i,0],
+  ];
+  const used=new Set();
+  for(const [name,pattern,fallback] of cues){
+    const i=shots.findIndex((s,i)=>!used.has(i)&&pattern.test(s.title+' '+s.camera));
+    const index=i>=0?i:fallback;
+    if(used.has(index))continue;
+    used.add(index);
+    frames.set(Math.floor((edges[index]+edges[index+1])/2),i>=0?name:ui('镜头 '+(index+1),'Shot '+(index+1)));
+  }
+  const fallback=last<2?[.2,.5,.8].map(f=>Math.floor(f*edges.at(-1))):
+    [0,Math.floor(shots.length/2),last].map(i=>Math.floor((edges[i]+edges[i+1])/2));
+  for(const frame of fallback){
+    if(frames.size===3)break;
+    const n=edges.findIndex(end=>end>frame);
+    if(!frames.has(frame))frames.set(frame,ui('镜头 '+n,'Shot '+n));
+  }
+  return new Map([...frames].sort(([a],[b])=>a-b));
+}
+function coverPicker(edges,frames){
+  const last=edges.at(-1)-1, initial=frames.keys().next().value;
+  return `<section class="rm-cover">
+    <div class="rm-cover-head"><h3>${ui('选一帧做封面','Pick a cover')}</h3>
+      <div><button type="button" data-crop="full" aria-pressed="true">${ui('原图','Full')}</button>
+        <button type="button" data-crop="square" aria-pressed="false">${ui('方形预览','Square preview')}</button></div></div>
+    <div class="rm-cover-body">
+      <div class="rm-cover-stage"><canvas role="img" aria-label="${ui('所选封面','Selected cover')}"></canvas></div>
+      <div class="rm-cover-controls">
+        <div class="rm-cover-options"></div>
+        <label for="rm-cover-frame">${ui('逐帧微调','Fine-tune frame')} <b></b></label>
+        <div class="rm-cover-scrub">
+          <button type="button" data-step="-1" aria-label="${ui('上一帧','Previous frame')}">‹</button>
+          <input id="rm-cover-frame" type="range" name="cover_frame" min="0" max="${last}" value="${initial}" step="1">
+          <button type="button" data-step="1" aria-label="${ui('下一帧','Next frame')}">›</button>
+        </div>
+        <small role="status">${ui('正在读取成片…','Reading the video…')}</small>
+      </div>
+    </div></section>`;
+}
+
+// Decode the final render locally, once the delivery panel is opened. The
+// export uses the same zero-based frame, independently of the preview crop.
+function initCover(box,edges,src,frames){
+  const slider=box.querySelector('input'),stage=box.querySelector('canvas');
+  const options=box.querySelector('.rm-cover-options'),status=box.querySelector('small');
+  const label=n=>ui('第 '+edges.findIndex(t=>t>n)+' 镜','Shot '+edges.findIndex(t=>t>n))+' · '+frameTime(n);
+  const video=document.createElement('video');
+  video.muted=video.playsInline=true;
+  const previews=new Map();
+  let seeking=null,rendered=null;
+  function paint(canvas,source){
+    canvas.width=432;canvas.height=Math.round(432*video.videoHeight/video.videoWidth);
+    canvas.getContext('2d').drawImage(source,0,0,canvas.width,canvas.height);
+  }
+  function show(){
+    if(!box.isConnected)return;
+    const n=Number(slider.value);
+    slider.setAttribute('aria-valuetext',label(n));
+    box.querySelector('b').textContent=label(n);
+    box.querySelector('[data-step="-1"]').disabled=n===0;
+    box.querySelector('[data-step="1"]').disabled=n===Number(slider.max);
+    for(const btn of options.children)btn.setAttribute('aria-pressed',Number(btn.dataset.coverFrame)===n);
+    if(rendered!==n && previews.has(n)){paint(stage,previews.get(n));rendered=n;}
+    if(!video.videoWidth || seeking!==null)return;
+    const next=rendered!==n?n:[...frames.keys()].find(f=>!previews.has(f));
+    if(next===undefined)return;
+    seeking=next;
+    video.currentTime=(next+.5)/24;
+  }
+  video.onseeked=()=>{
+    const n=seeking;
+    if(n===null || !box.isConnected)return;
+    seeking=null;
+    if(frames.has(n) && !previews.has(n)){
+      const btn=document.createElement('button'),image=document.createElement('canvas');
+      btn.type='button';btn.dataset.coverFrame=n;
+      paint(image,video);previews.set(n,image);
+      const cue=document.createElement('strong');
+      cue.textContent=frames.get(n);
+      btn.append(image,cue,frameTime(n));btn.setAttribute('aria-label',frames.get(n)+' · '+label(n));
+      btn.onclick=()=>{slider.value=n;show();};
+      options.insertBefore(btn,Array.from(options.children).find(b=>Number(b.dataset.coverFrame)>n)||null);
+    }
+    if(n===Number(slider.value)){
+      paint(stage,video);rendered=n;
+      status.textContent=ui('按分镜取帧，请检查方裁后主体是否清晰。cover.jpg 按原比例导出，含所选角标。','Frames follow the shot plan. Check the subject in square view. The full cover.jpg includes your optional logo.');
+    }
+    show();
+  };
+  video.onerror=()=>{status.textContent=ui('当前浏览器无法预览。可对照成片按时间选择封面。','Preview unavailable. Select a time using the video above.');};
+  for(const button of box.querySelectorAll('[data-crop]'))button.onclick=()=>{
+    stage.classList.toggle('square',button.dataset.crop==='square');
+    for(const b of box.querySelectorAll('[data-crop]'))b.setAttribute('aria-pressed',b===button);
+  };
+  slider.oninput=show;
+  for(const button of box.querySelectorAll('[data-step]'))button.onclick=()=>{
+    slider.value=Number(slider.value)+Number(button.dataset.step);
+    show();
+  };
+  video.onloadedmetadata=show;
+  video.src=src;
+  show();
+}
 const act=(name,title,primary=false)=>'<button type="button" data-rm="'+name+'" class="btn'+(primary?' primary':'')+'">'+title+'</button>';
 function fileData(file) {
   if(!file?.size)return Promise.resolve('');
@@ -126,10 +238,12 @@ export async function renderRemake(root,c,{get,esc}) {
       const row='<fieldset><legend>第 '+(i+1)+' 镜</legend><div class="tf-fields">'+
         '<label>开始秒数<input type="number" min="0" step="0.001" name="start" value="'+start+'"></label>'+
         '<label>结束秒数<input type="number" min="0" step="0.001" name="end" value="'+end+'"></label></div>'+
-        '<label>独立字幕（留空跳过）<textarea name="caption" maxlength="500">'+esc(shot.dialogue)+'</textarea></label></fieldset>';
+        '<small class="rm-script">'+ui('口播','Script')+' · '+esc(shot.dialogue)+'</small>'+
+        '<label>独立字幕（留空跳过）<textarea name="caption" maxlength="500">'+esc(shot.dialogue)+'</textarea></label>'+
+        '<div role="alert" class="tf-result bad"></div></fieldset>';
       start=end;return row;
     }).join('');
-    return '<details><summary>交付包 · 改字幕与固定品牌角标</summary><form data-form="delivery" class="tf-form">'+
+    return '<details><summary>'+ui('交付包 · 选封面、改字幕与固定品牌角标','Delivery · Cover, subtitles and logo')+'</summary><form data-form="delivery" class="tf-form">'+coverPicker(work.frame_edges,coverFrames(work))+
       '<p>字幕单独导出为 SRT，不改变口播。请核对品牌、价格、单位、否定词与实际画面，预留每秒 8 个汉字或 4 个英文单词的阅读时间。角标合成至副本。</p>'+rows+
       file('授权品牌角标（选填）','logo','image/jpeg,image/png,image/webp')+
       '<label>角标位置<select name="position"><option value="tr">右上</option><option value="tl">左上</option><option value="br">右下</option><option value="bl">左下</option></select></label>'+
@@ -165,6 +279,8 @@ export async function renderRemake(root,c,{get,esc}) {
     }
     comparison=null;
     root.innerHTML='<div class="rm">'+body+'<output class="rm-status" role="status">'+esc(message)+'</output></div>';
+    const cover=root.querySelector('.rm-cover');
+    if(cover)cover.closest('details').addEventListener('toggle',()=>initCover(cover,work.frame_edges,href('final'),coverFrames(work)),{once:true});
   }
   async function refresh(){
     if(!root.isConnected)return;
@@ -223,8 +339,20 @@ export async function renderRemake(root,c,{get,esc}) {
       if(action==='delivery'){
         const captions=Array.from(form.querySelectorAll('fieldset'),f=>({start:Number(f.querySelector('[name=start]').value),end:Number(f.querySelector('[name=end]').value),text:f.querySelector('textarea').value}));
         const response=await fetch('/api/'+base+'/delivery',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
-          revision:work.revision,captions,confirmed:d.has('confirmed'),logo:await fileData(d.get('logo')),position:d.get('position')})});
-        if(!response.ok)throw Error((await response.json()).error);
+          revision:work.revision,captions,cover_frame:Number(d.get('cover_frame')),confirmed:d.has('confirmed'),logo:await fileData(d.get('logo')),position:d.get('position')})});
+        if(!response.ok){
+          const {error}=await response.json();
+          const row=form.querySelectorAll('fieldset')[Number(error?.match(/第 (\d+) 条字幕/)?.[1])-1];
+          if(row){
+            const field=row.querySelector(/时间|成片时长/.test(error)?'[name=start]':'textarea');
+            const alert=row.querySelector('[role=alert]');
+            alert.textContent=error;
+            field.setAttribute('aria-invalid','true');
+            row.addEventListener('input',()=>{field.removeAttribute('aria-invalid');alert.textContent='';},{once:true});
+            field.focus({preventScroll:true});row.scrollIntoView({block:'center'});
+          }
+          throw Error(error);
+        }
         const link=document.createElement('a');
         link.href=URL.createObjectURL(await response.blob());link.download='tikflowso-video.zip';link.click();
         setTimeout(()=>URL.revokeObjectURL(link.href),1000);root.querySelector('output').textContent='已准备交付包。';return;

@@ -10,3 +10,12 @@
 .research-draft summary{cursor:pointer}
 .research-draft label{display:grid;gap:4px;margin:10px 0}
 .research-draft textarea{width:100%;padding:10px;border:1px solid #cbd6ce;border-radius:7px;font:inherit;box-sizing:border-box}
+[data-brief] summary{font-size:14px;font-weight:600;cursor:pointer;padding:6px 0}
+.draft-compare{max-height:88vh;width:min(940px,94vw);border:none;border-radius:14px;color:#173627;padding:clamp(14px,3vw,32px)}
+.draft-compare::backdrop{background:#0c281fa8}
+.draft-compare h3{margin:0;font-size:20px}
+.draft-pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,310px),1fr));gap:16px;margin-block:14px}
+.draft-pair section{display:flex;flex-direction:column;background:#f5f7f3;padding:16px;gap:12px;border-top:2px solid #387952}
+.draft-pair p{margin:0;line-height:1.8;white-space:pre-wrap;overflow-wrap:anywhere}
+.draft-pair button{margin-top:auto}
+.draft-compare footer{display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap}

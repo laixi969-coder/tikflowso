@@ -140,8 +140,39 @@ def weekly(db,as_of=None,*,billing_enabled=False):
     costs=production(db,first_stamp,stop_stamp)
     return {"start":start.isoformat(),"end":end.isoformat(),"items":rows,"outcomes":outcomes,
             "production":costs,"quality":quality(db,first_stamp,stop_stamp,now,costs),
-            "entries":entries(db,first_stamp,stop_stamp),
+            "entries":entries(db,first_stamp,stop_stamp), "publishing":publishing(db,first_stamp,stop_stamp),
             "creation":creation(db,first_stamp,stop_stamp,billing_enabled)}
+
+
+def publishing(db,start,stop):
+    """Use the first non-empty voluntary assessment and time independently per post."""
+    rows=db.execute("""
+        WITH shared AS (
+          SELECT (d.source='demo') AS demo,p.created,p.rowid AS seq,p.decision,p.actor,
+            json_extract(p.payload,'$.platform') AS platform,
+            json_extract(p.payload,'$.reference') AS ref,json_extract(p.payload,'$.outcome') AS outcome,
+            json_extract(p.payload,'$.edit_minutes') AS minutes
+          FROM decision_publications p JOIN research_decisions d ON d.id=p.decision
+          WHERE p.created<? AND json_extract(p.payload,'$.share_quality')=1
+        ), ranked AS (
+          SELECT *,ROW_NUMBER() OVER (PARTITION BY decision,actor,platform,ref
+                     ORDER BY outcome IS NULL,created,seq) AS grade_position,
+                   ROW_NUMBER() OVER (PARTITION BY decision,actor,platform,ref
+                     ORDER BY minutes IS NULL,created,seq) AS time_position
+            FROM shared
+        )
+        SELECT demo,CASE WHEN grade_position=1 THEN outcome END,CASE WHEN time_position=1 THEN minutes END
+          FROM ranked WHERE created>=? AND (grade_position=1 OR time_position=1)
+    """,(stop,start)).fetchall()
+    result=[]
+    for cohort in ("demo","imported"):
+        selected=[(outcome,minutes) for demo,outcome,minutes in rows if demo==(cohort=="demo")]
+        minutes=[n for _,n in selected if n is not None]
+        grades=[grade for grade,_ in selected if grade]
+        result.append(dict(cohort=cohort,graded=len(grades),ready=grades.count("ready"),
+            reworked=grades.count("reworked"),abandoned=grades.count("abandoned"),
+            timed=len(minutes),median_minutes=median(minutes) if minutes else None))
+    return result
 
 
 def decision_outcomes(db,cohort,start,stop,now):

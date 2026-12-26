@@ -1,5 +1,14 @@
 // Additional interface copy for tools, imports and platform administration.
 export default {
+  "请核对播放和完播次数":"Check the play and completion counts.",
+  "请选择有效的成品评估":"Choose an assessment.",
+  "请核对流量、内容类型和观察小时数":"Check traffic type, format and observation hours.",
+  "发布日期不能晚于今天":"The publication date cannot be in the future.",
+  "按发布日计算，观察时长尚未满":"Not enough time has elapsed since publication.",
+  "对照时请按每次曝光去重点击":"For comparisons, count at most one click per impression.",
+  "请使用所选素材的 SKU":"Use the SKU of the selected asset.",
+  "此发布已登记相同观察时长":"This post already has a record for this window.",
+  "同一发布的版本与观察条件应保持一致":"Keep the version and conditions consistent for this post.",
   "个人试用，完成选品与单张试做":"Explore products and try a single asset.",
   "高频制作，扩展监控与导出":"Create frequently with larger monitoring and export limits.",
   "多人复核，共享工作区与额度":"Review as a team with a shared workspace and quota.",

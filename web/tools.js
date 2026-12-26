@@ -191,9 +191,58 @@ async function videoFrames(file){
     cf.width=Math.max(1,Math.round(video.videoWidth*ratio));cf.height=Math.max(1,Math.round(video.videoHeight*ratio));
     const frames=[],seconds=[];for(const part of [.04,.25,.5,.74,.95]){
       const t=video.duration*part,seek=wait('seeked');video.currentTime=t;await seek;
-      cf.getContext('2d').drawImage(video,0,0,cf.width,cf.height);frames.push(cf.toDataURL('image/jpeg',.75));seconds.push(t.toFixed(1));
+      cf.getContext('2d').drawImage(video,0,0,cf.width,cf.height);frames.push(cf.toDataURL('image/jpeg',.75));seconds.push(t.toFixed(3));
     }return {frames,seconds};
   }finally{video.removeAttribute('src');video.load();URL.revokeObjectURL(url);}
+}
+function reviewFrames(out, file, samples) {
+  if (!out.isConnected || !samples.length) return;
+  const en=document.documentElement.lang==='en-US';
+  const sheet=document.createElement('section');
+  sheet.className='frame-review';
+  const fields = [
+    ['words',en?'Exact words · leave blank if missing':'原话 · 缺少音轨留空'],
+    ['action',en?'Visible action':'画面可见的动作'],
+    ['question',en?'Buyer question to test':'顾客疑问 · 待验证'],
+    ['adapt',en?'How to adapt it for your product':'换成自己的商品，重拍哪一步']
+  ];
+  sheet.innerHTML='<p>'+(en?'Select a time to check the original. Sampled frames alone cannot establish dialogue or viewer retention.':
+    '点时间回看原片。采样画面无法确认台词或留存效果。')+'</p><div class="frame-samples">'+samples.map((shot,i)=>{
+    const stamp=shot.start.toFixed(3)+(shot.end==null?'':' – '+shot.end.toFixed(3))+' s';
+    return '<button type="button" data-frame="'+i+'" aria-pressed="false"><figure>'+
+      (shot.frame?'<img src="'+esc(shot.frame)+'" alt="">':'')+'<figcaption>'+stamp+'</figcaption></figure></button>';
+  }).join('')+'</div><div class="frame-inspector"><video controls muted playsinline preload="auto"></video><div><strong></strong><p data-observed></p>'+
+    fields.map(([key,label])=>'<label>'+label+'<textarea data-note="'+key+'" rows="2" maxlength="1500"></textarea></label>').join('')+
+    '<button class="btn" type="button" data-save-frames>'+(en?'Save shot notes and samples':'保存拆解笔记和采样记录')+'</button></div></div>';
+  out.append(sheet);
+  const player=sheet.querySelector('video'), url=URL.createObjectURL(file);
+  let current=0;
+  const buttons=sheet.querySelectorAll('[data-frame]'),notes=sheet.querySelectorAll('[data-note]');
+  const select=i=>{
+    const shot=samples[i];
+    current=i;
+    buttons.forEach((b,j)=>b.setAttribute('aria-pressed',String(i===j)));
+    sheet.querySelector('strong').textContent=(en?'Original at ':'原片定位 · ')+buttons[i].textContent;
+    sheet.querySelector('[data-observed]').textContent=shot.action?(en?'Model suggestion · verify: ':'模型建议 · 待核对 · ')+shot.action:'';
+    notes.forEach(field=>field.value=shot.notes[field.dataset.note]||'');
+    player.pause();
+    if(player.readyState>=1)player.currentTime=shot.start;
+  };
+  samples.forEach((s,i)=>{s.notes={};buttons[i].onclick=()=>select(i);});
+  notes.forEach(field=>field.oninput=()=>samples[current].notes[field.dataset.note]=field.value);
+  sheet.querySelector('[data-save-frames]').onclick=()=>{
+    const payload={file:file.name,samples};
+    download(new Blob([JSON.stringify(payload,null,2)],{type:'application/json'}),'tikflowso-shot-notes.json');
+  };
+  select(0);
+  player.onloadedmetadata=()=>{player.currentTime=samples[current].start;};
+  player.src=url;
+  // Keep the blob available for seeking and release it when the SPA replaces this output.
+  const observer=new MutationObserver(()=>{
+    if(sheet.isConnected)return;
+    observer.disconnect(); player.pause(); player.removeAttribute('src'); player.load(); URL.revokeObjectURL(url);
+  });
+  observer.observe(document.body,{childList:true,subtree:true});
 }
 function eraser(root){
   root.innerHTML=panel('图片去字',note('选择图片，拖动框选要清除的文字。工具使用选区两侧的颜色插值填充，适合纯色或渐变背景。')+
@@ -229,7 +278,7 @@ async function creative(root,c,key){
     transcriptDraft=null;
   }
   mountForm(root,'gen',async(d,out)=>{
-    let text=d.text,images=[],sourceCanvas=null;
+    let text=d.text,images=[],sourceCanvas=null,samples;
     if(isMedia&&conf.cloud_vision&&conf.vision_status==='pending_key'&&d.method!=='preview')throw Error('云端视觉 API 尚未填写密钥，请联系平台管理员在后台配置。');
     if(key==='image_translate'&&!conf.model&&!conf.cloud_vision)throw Error('请先配置支持图像输入的模型服务，详见项目 README。');
     if(isMedia){
@@ -240,17 +289,15 @@ async function creative(root,c,key){
         const analysis=await response.json();if(!response.ok)throw Error(analysis.error);
         show(out,analysis.mode+' · '+analysis.shots.length+' / '+analysis.total_shots+' 个镜头 · '+analysis.duration.toFixed(2)+' s\n\n'+analysis.result);
         const save=document.createElement('button');save.type='button';save.className='btn';save.textContent='下载镜头分析 JSON';
-        save.onclick=()=>download(new Blob([JSON.stringify(analysis,null,2)],{type:'application/json'}),'tikflowso-shots.json');out.append(save);return;
+        save.onclick=()=>download(new Blob([JSON.stringify(analysis,null,2)],{type:'application/json'}),'tikflowso-shots.json');out.append(save);
+        reviewFrames(out,d.media,analysis.shots.map(s=>({...s})));return;
       }
       if(key==='video'){
         const {frames,seconds}=await videoFrames(d.media);
+        samples=frames.map((frame,i)=>({frame,start:Number(seconds[i])}));
         if(d.method==='preview'||!conf.model){
           show(out,document.documentElement.lang==='en-US'?'Local storyboard · 5 sampled frames':'本机分镜 · 5 张采样画面');
-          for(const [i,src] of frames.entries()){
-            const figure=document.createElement('figure'),image=new Image(),caption=document.createElement('figcaption');
-            caption.textContent=seconds[i]+' s';image.src=src;image.alt=caption.textContent;image.style.maxWidth='100%';
-            figure.append(image,caption);out.append(figure);
-          }
+          reviewFrames(out,d.media,samples);
           return;
         }
         images=frames;text+='\n采样时间（秒）：'+seconds.join('，');
@@ -258,6 +305,7 @@ async function creative(root,c,key){
       else {sourceCanvas=await fileImage(d.media);images=[sourceCanvas.toDataURL('image/jpeg',.85)];}
     }
     const a=await get('generate',{tool:key,text,images,script_mode:d.script_mode,locale:document.documentElement.lang,...scopeFor(c)});show(out,localMessage(a.mode)+'\n\n'+a.result);
+    if(samples)reviewFrames(out,d.media,samples);
     if(sourceCanvas&&a.blocks?.length){
       const cv=sourceCanvas,ctx=cv.getContext('2d');
       for(const block of a.blocks){

@@ -138,7 +138,10 @@ async function firstVisit(base, browser) {
     await current('p08').waitFor();
     assert.match(await page.locator('.detail-stats').first().textContent(),/47\.2%/);
     assert.match(await page.locator('[data-market-risk]').textContent(),/未核验 7 天/);
+    await page.locator('[data-opportunity] summary').click();
+    assert.match(await page.locator('[data-opportunity]').innerText(),/标价相差不超过 20%/);
     await capture('selection');
+    await page.locator('[data-opportunity] summary').click();
     await page.locator('.candidate[href*="id=p02"]').click();
     await current('p02').waitFor();
     await page.locator('[data-reason-prefix]').first().click();
@@ -180,6 +183,40 @@ async function firstVisit(base, browser) {
     await page.goto(base+'/#plans');
     await page.locator('.plan-options').waitFor();
     await capture('plans-mobile');
+    await page.goto(base+'/#agent?'+new URLSearchParams({source:'demo',market:'CN',date:'2026-11-19',days:7,product_id:'p08',skill:'community'}));
+    const brief=page.locator('[data-brief]');
+    await brief.locator('summary').click();
+    await brief.locator('[name=channel]').selectOption('note');
+    await brief.locator('[name=audience]').fill('地铁通勤的上班族');
+    await brief.locator('[name=goal]').selectOption('saves');
+    const pendingAsk=page.waitForRequest(r=>r.url().endsWith('/assistant/ask'));
+    await page.locator('[data-action=gen] button[type=submit]').click();
+    assert.match((await pendingAsk).postDataJSON().text,/渠道：小红书。受众：地铁通勤的上班族。目标：收藏。/);
+    const draft=page.locator('.research-draft');
+    await draft.locator('summary').click();
+    const save=draft.locator('[data-save-draft]').first();
+    await save.click();
+    await draft.getByText('已保存 v1',{exact:true}).waitFor();
+    const first=await draft.locator('textarea').inputValue();
+    await draft.locator('textarea').fill('带壳手机能落到底吗？先把壳也算进去，再量底边最厚的地方。');
+    await save.click();
+    await draft.locator('[data-blind]').click();
+    const blind=page.locator('.draft-compare');
+    await blind.waitFor();
+    assert.deepEqual(await blind.locator('strong').allTextContents(),['A','B']);
+    assert.ok(await blind.evaluate(el=>el.scrollWidth<=el.clientWidth+1));
+    await page.setViewportSize({width:1280,height:900});
+    if(process.env.QA_SCREENSHOTS)await blind.screenshot({path:path.join(process.env.QA_SCREENSHOTS,'draft-review.png')});
+    const pair=await blind.locator('section p').allTextContents();
+    assert.notEqual(pair.indexOf(first),-1);
+    await blind.locator('[data-vote]').nth(pair.indexOf(first)).click();
+    assert.equal(await blind.locator('[data-adopt]').getAttribute('data-adopt'),'1');
+    const loaded=page.waitForResponse(r=>r.url().includes('/assistant/draft?'));
+    await blind.locator('[data-adopt]').click();
+    await (await loaded).finished();
+    await draft.getByText('v1 · 改动未保存',{exact:true}).waitFor();
+    assert.equal(await draft.locator('textarea').inputValue(),first);
+    console.log('PASS channel controls and blind draft selection without overwriting saved versions');
     assert.deepEqual(errors,[]);
     console.log('PASS public demo, exact growth, candidates, video draft, phone, return visit and account resume');
   } catch(e) {
@@ -346,11 +383,61 @@ async function verify(base, page, dir, db, env) {
   assert.ok((await record.locator('a[href^="#creative"]').getAttribute('href')).includes('decision_version='));
   await record.locator('[data-publications]').click();
   const publication=record.locator('.publication-form');
-  for (const [name,value] of Object.entries({platform:'Store',reference:'pilot-001',version:'v1',published:'2026-11-15',orders:'0'}))
+  const published=new Date(Date.now()-2*86400000).toISOString().slice(0,10);
+  for (const [name,value] of Object.entries({platform:'Store',reference:'pilot-001',version:'v1',published,orders:'0'}))
     await publication.locator('[name='+name+']').fill(value);
   await publication.locator('[name=authorized]').check();
   await publication.locator('button[type=submit]').click();
   await record.locator('[data-publication-panel]').filter({hasText:'下单笔数 0'}).waitFor();
+  const fill=async values=>{
+    for (const [key,value] of Object.entries(values))
+      await publication.locator('[name='+key+']').fill(String(value));
+  };
+  for (const i of [1,2]) {
+    if(i===1) {
+      await publication.locator('[data-compare]').check();
+      await fill({platform:'Store',account:'creator',sku:'base',material:'A',topic:'opening',hook:'grab',script:'A',hours:24});
+      await publication.locator('[name=format]').selectOption('video');
+      await publication.locator('[name=traffic]').selectOption('organic');
+    } else {
+      await fill({reference:'discard',clicks:99});
+      await publication.locator('[name=authorized]').check();
+      await publication.locator('details summary').click();
+      await publication.locator('[name=share_quality]').check();
+      page.once('dialog',dialog=>dialog.accept());
+      await record.locator('[data-reuse]').first().click();
+      assert.equal(await publication.locator('[name=clicks]').inputValue(),'');
+      assert.equal(await publication.locator('[name=reference]').inputValue(),'');
+      assert.equal(await publication.locator('[name=authorized]').isChecked(),false);
+      assert.equal(await publication.locator('[name=share_quality]').isChecked(),false);
+      assert.equal(await publication.locator('[name=script]').inputValue(),'A');
+    }
+    await publication.locator('summary').click();
+    await fill({reference:'photo-'+i,version:'v'+i,published,cover:'C'+i,impressions:1000,clicks:50*i,
+      plays:200,completed:i===1?150:100,edit_minutes:5});
+    await publication.locator('[name=outcome]').selectOption('reworked');
+    await publication.locator('[name=share_quality]').check();
+    await publication.locator('[name=authorized]').check();
+    await publication.locator('button[type=submit]').click();
+    await record.locator('.publication-item').filter({hasText:'photo-'+i}).waitFor();
+  }
+  const pair=record.locator('[data-comparison]');
+  await pair.filter({hasText:'点击上升'}).waitFor();
+  assert.match(await pair.innerText(),/封面 C1 → C2(.|\n)*点击率 \+5(.|\n)*完播率 -25/);
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+  if(process.env.QA_SCREENSHOTS)
+    await pair.locator('..').screenshot({path:path.join(process.env.QA_SCREENSHOTS,'cover-comparison.png')});
+  await page.goto(ops+'/#admin');
+  await page.locator('nav [data-tab=weekly]').click();
+  const publish=page.locator('[data-weekly-publishing] [data-cohort=imported]');
+  await publish.waitFor();
+  assert.deepEqual((await publish.locator('td').allTextContents()).slice(1),['0 / 2 · 0%','2','0','2','5 分钟']);
+  assert.doesNotMatch(await page.locator('[data-weekly-publishing]').innerText(),/photo-1|creator/);
+  if(process.env.QA_SCREENSHOTS) {
+    await page.setViewportSize({width:1280,height:900});
+    await page.locator('[data-weekly-publishing]').screenshot({path:path.join(process.env.QA_SCREENSHOTS,'weekly.png')});
+  }
+  console.log('PASS single-change cover observation and opt-in operations report');
   console.log('PASS recorded market risks, side-by-side seller costs, all on hold and independent publication observations');
   assert.deepEqual(errors, []);
 }

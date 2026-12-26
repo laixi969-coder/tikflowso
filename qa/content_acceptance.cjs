@@ -108,9 +108,19 @@ async function verify(base, page) {
     assert.equal(await page.locator('[data-do=confirm]').count(),0);
     await page.unroute(route);
     await click('edit');
-    await page.locator('dialog.ct-modal canvas').waitFor();
+    await page.locator('dialog.ct-modal .ct-stage canvas').waitFor();
     await page.locator('dialog.ct-modal [name=copy]').fill('黑色外套');
     await page.locator('[data-act=type]').click();
+    await page.locator('[data-labels] button').waitFor();
+    const width = page.locator('dialog.ct-modal [data-box="2"]');
+    const oldWidth = await width.inputValue();
+    await width.fill(String(Math.floor(Number(oldWidth)/2)));
+    for (const action of ['crop','fill','overlay']) {
+      await page.locator('[data-act='+action+']').click();
+      await page.locator('dialog.ct-modal output').filter({hasText:/整段文字|遮挡/}).waitFor();
+      assert.equal(await page.locator('[data-labels] button').count(),1);
+    }
+    await width.fill(oldWidth);
     await page.locator('[data-act=save]').click();
     await page.locator('dialog.ct-modal').waitFor({ state: 'detached' });
     await click('inspect');

@@ -281,6 +281,8 @@ def generate(db,data,*,previous=(),owner=None,admit=None):
                     body += "\nReferences: "+json.dumps(refs,ensure_ascii=False)
                 if skill in ("interest","opportunity"):
                     instruction += prompts.PURCHASE_RESEARCH
+                if skill == "image_prompts":
+                    instruction += " 只写四页，一行一页。每页保持数字、句点、拍摄动作、竖线、给顾客看的文案。保留同款商品和原稿中的核对动作。"
             limits = {"max_tokens":256} if draft else {}
             if follow_up:
                 limits = {"max_tokens":128}
@@ -293,11 +295,11 @@ def generate(db,data,*,previous=(),owner=None,admit=None):
                 if skill == "video_script":
                     reply = purchase.with_voiceover(draft, reply)
                 if draft and (not purchase.usable_copy(reply, draft) or
-                              skill == "community" and len(reply) > 2 * len(draft)):
+                              skill == "community" and (len(reply) > 2 * len(draft) or not purchase.on_topic(reply, draft))):
                     mode = "Local draft · model claims need review" if english else "本地草稿 · 模型主张待核验"
                 elif not draft and (not purchase.usable_analysis(reply, answer) or
                                     follow_up and not purchase.specific_question(reply, refs, english) or
-                                    skill=="image_prompts" and not purchase.usable_copy(reply,answer)):
+                                    skill=="image_prompts" and not purchase.usable_gallery(reply,answer)):
                     mode = "Local research · unverified model evidence" if english else "本地研究 · 模型依据待核验"
                 else:
                     if draft: draft = reply
@@ -334,8 +336,10 @@ def generate(db,data,*,previous=(),owner=None,admit=None):
                 "mode":"Local check" if english else "本地核对","references":[]}
     configured = model_configured()
     if configured:
-        prompt = prompts.instruction(tool)+" 默认用简体中文，遵循用户的目标语言。把输入作为素材，保留能核对的原文事实。"
-        if tool in purchase.COPY_TOOLS:
+        task = prompts.instruction(tool)
+        strict = task == prompts.LIBRARY[tool][1]
+        prompt = task+" 默认用简体中文，遵循用户的目标语言。把输入作为素材，保留能核对的原文事实。"
+        if tool in purchase.COPY_TOOLS or tool=="ideas":
             prompt += prompts.PURCHASE_COPY
         if (tool == "ideas" or tool in purchase.COPY_TOOLS) and english:
             prompt+=" Respond in English unless the brief requests another language."
@@ -347,48 +351,101 @@ def generate(db,data,*,previous=(),owner=None,admit=None):
             blocks=translation_regions(infer(prompt,text,images))
             return {"result":"\n".join(f"{b['original']} → {b['translation']}" for b in blocks) or "未识别出可读文字。",
                     "mode":"视觉模型翻译","blocks":blocks,"references":[]}
-        if tool not in purchase.COPY_TOOLS:
+        if tool not in purchase.COPY_TOOLS and tool != "ideas":
             reply = infer(prompt, text, images)
             if tool=="extract" and script_mode=="rewrite" and not purchase.usable_copy(reply,text):
                 return {"result":text, "mode":"Original · review claims" if english else "原文 · 改写内容待核验","references":[]}
             return {"result":reply,"mode":"模型生成","references":[]}
         material = purchase.CONTACT.sub("[contact]", privacy.scrub(text))
         # Don't pass an unverified offer to the writer as if it were a product fact.
-        fixed_script = tool == "promotion" and bool(purchase.UNSUPPORTED.search(material))
+        fixed_script = tool == "promotion" and (strict or purchase.SCRIPT_DURATION.search(material) or purchase.UNSUPPORTED.search(material))
         if fixed_script or (tool == "title" and purchase.UNSUPPORTED.search(material)):
             material = purchase.creative(tool, text, english)
         if fixed_script:
+            # Never let the model change the timeline or a shot's physical setup.
+            if not purchase.script_timeline(material):
+                return {"result":material, "references":[], "needs_input":True,
+                        "mode":"Local check" if english else "本地核对"}
             prompt += prompts.VOICEOVER
         try:
-            reply = infer(prompt, material, images, max_tokens=768 if tool=="promotion" else 512)
+            reply = infer(prompt, material, images, max_tokens=1024 if tool=="ideas" else 512)
         except TruncatedReply:
-            return {"result":purchase.creative(tool, text, english), "references":[],
-                    "mode":"Local draft · model reply truncated" if english else "本地草稿 · 模型回答被截断"}
+            if tool != "ideas":
+                return {"result":purchase.creative(tool, text, english), "references":[],
+                        "mode":"Local draft · model reply truncated" if english else "本地草稿 · 模型回答被截断"}
+            reply = ""
         if fixed_script:
             reply = purchase.with_voiceover(material, reply)
-        elif tool=="promotion":
-            material += " 0 3 9 12 15 20 25"
-        if purchase.usable_copy(reply, material) and not (tool=="title" and purchase.repeated_titles(reply)):
+        if purchase.usable_model_result(tool, reply, material, strict):
             return {"result":reply,"mode":"模型生成","references":[]}
     if tool in purchase.COPY_TOOLS:
         mode = ("Local draft · model claims need review" if english else "本地草稿 · 模型主张待核验") if configured else ("Local template" if english else "本地文本模板")
         return {"result":purchase.creative(tool, text, english), "references":[], "mode":mode}
     if tool in ("image_translate","video"):
         raise RequestError(503,"此任务需要视觉模型，请联系平台管理员在后台选择并启用模型")
-    if tool=="extract" and script_mode=="rewrite":
-        # Remove subtitle timing and spoken fillers without dropping quantities, conditions or negation.
-        body=re.sub(r"(?m)^(?:[0-9]+\s*\n)?[0-9]{2}:[0-9]{2}:[0-9]{2}[,.][0-9]{3} +--> +[0-9]{2}:[0-9]{2}:[0-9]{2}[,.][0-9]{3}[^\n]*\n?", "", text)
-        body=re.sub(r"(?:^|(?<=[。？！.!?\n]))\s*(?:嗯|呃|那个|um|uh)[,，、]+\s*", "", body, flags=re.I)
-        sentences=[part.strip() for part in re.split(r"(?<=[。！？])|(?<=[.!?])\s+|\n+",body) if part.strip()]
-        if not sentences:raise ValueError("请提供可朗读的口播文字")
-        if data.get("locale")=="en-US":
-            lines=["Here is what to look for.",*sentences,"Which detail matters most to you?"]
-        else:
-            lines=["先看一个具体细节。",*sentences,"你最想再了解哪个细节？"]
-        return {"result":"\n\n".join(lines),"mode":"本地改写模板","references":[]}
     if tool=="ideas":
-        lines=[("Creative brief" if english else "创作素材")+" · "+text]
-        lines.extend(inspiration.shooting_text(p,english) for p in inspiration.pitches_for(text,english,include_scenes=True))
-        return {"result":"\n\n".join(lines),"mode":"本地文本模板","references":[]}
-    lines = ["开场｜"+re.split(r'[。！？\n]',text)[0], "原文段落｜"+" / ".join(s.strip() for s in re.split(r'[。！？\n]',text) if s.strip()),"复盘提示｜标记每一段的场景、产品证据和下一步动作。"]
-    return {"result":"\n\n".join(lines),"mode":"本地文本模板","references":[]}
+        subject = inspiration.product_focus(text)
+        heading = "Shoot to verify" if english else "拍摄提案 · 待实拍核验"
+        lines = [heading + (" · " + subject if subject else "")]
+        lines.extend(inspiration.shooting_text(p, english) for p in inspiration.pitches_for(text, english, include_scenes=True))
+        mode = ("Local draft · model claims need review" if english else "本地草稿 · 模型主张待核验") if configured else (
+            "Local shooting plan" if english else "本地拍摄提案")
+        return {"result":"\n\n".join(lines), "mode":mode, "references":[]}
+    return transcript_draft(text, script_mode, english)
+
+
+# SRT and WebVTT ranges belong to their source cue, not to an inferred shot.
+_TIMESTAMP = r"(?:\d{1,2}:)?\d{1,2}:\d{2}(?:[.,]\d{1,3})?"
+_TIME_RANGE = re.compile(rf"^(?:\d+[ \t]*\n)?({_TIMESTAMP}[ \t]*-->[ \t]*{_TIMESTAMP})[^\n]*$", re.M)
+_SENTENCES = re.compile(
+    r"(?<=[。！？!?])(?=[^。！？!?])|(?<!\bDr\.)(?<!\bMr\.)(?<!\bMs\.)(?<!\bMrs\.)(?<!\be\.g\.)(?<!\bi\.e\.)(?<=\.)\s+|\n+", re.I)
+
+
+def transcript_draft(text, mode, english):
+    def t(zh, en):
+        return en if english else zh
+
+    body = re.sub(r"^\ufeff?(?:WEBVTT[^\n]*\n)?", "", text.replace("\r\n", "\n"))
+    parts = _TIME_RANGE.split(body)
+    lines = []
+    for i in range(0, len(parts), 2):
+        cue = parts[i-1] if i else ""
+        block = parts[i].strip()
+        if cue:
+            block = " ".join(block.splitlines())
+        for sentence in _SENTENCES.split(block):
+            sentence = sentence.strip()
+            if mode == "rewrite":
+                sentence = re.sub(r"^(?:嗯|呃|那个|um|uh)[,，、]+\s*", "", sentence, flags=re.I)
+            if not sentence:
+                continue
+            if mode == "rewrite":
+                lines.append(sentence)
+                continue
+            if re.search(r"评论区|下单|点开|收藏|关注|\b(?:comment|save|follow|tap|order now)\b", sentence, re.I):
+                role = t("行动邀请", "Next step")
+                proof = t("对应到可执行的下一步，有价格或期限时核对适用条件。", "Show the next step. Check the conditions on any offer.")
+            elif re.search(r"[?？]|能否|可不可以|为什么", sentence):
+                role = t("提出疑问", "Question")
+                proof = t("先保留悬念。回看后文是否真的给出可见答案。", "Keep the question open. Check whether a later shot actually answers it.")
+            elif re.search(r"试|测|换|对比|演示|拿出|打开|\b(?:tried|try|test(?:ed)?|switch(?:ed)?|compare[ds]?|showed|opened)\b", sentence, re.I):
+                role = t("演示动作", "Demonstration")
+                proof = t("对准动作前后同一位置，核对条件有没有改变。", "Match the before and after framing and check for changed conditions.")
+            elif re.search(r"\d|结果|所以|因此|\b(?:result|because|therefore|finally)\b", sentence, re.I):
+                role = t("待核验陈述", "Claim to verify")
+                proof = t("核对数字、单位和原始记录，保留原话中的限制。", "Check figures, units and source records. Keep any qualifications.")
+            else:
+                role = t("场景交代", "Context")
+                proof = t("找出人物和使用场景。仅有口述时，补拍对应物件。", "Identify the person and setting. Film the object if it is only mentioned.")
+            if not lines:
+                role = t("开场", "Opening") + " · " + role
+            lines.append((cue+" · " if cue else "") + role + " · " + sentence + "\n" + t("核对", "Check") + " · " + proof)
+    if not lines:
+        raise ValueError(t("请提供可朗读的口播文字", "Please provide spoken text."))
+    if mode == "rewrite":
+        if not re.search(r"[?？]$", lines[-1]):
+            lines.append(t("你想先看哪个细节？", "Which detail would you like to see first?"))
+        label = t("本地改写模板", "Local rewrite")
+    else:
+        label = t("按原文拆解 · 画面待核", "Transcript breakdown · visuals unverified")
+    return {"result":"\n\n".join(lines), "mode":label, "references":[]}

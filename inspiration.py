@@ -3,6 +3,7 @@ from typing import NamedTuple
 import re
 
 import analytics
+import purchase
 import reference_catalog
 
 
@@ -226,15 +227,39 @@ STUDENT = [
            "Pair the two views and ask your roommate to point at the setup they would keep.")),
 ]
 
+THROW = [
+    (Pitch("一条毯子，两个人各分到多少？", "想在沙发上合盖一条毯子的人", "你一转身，我这边的膝盖还盖得住吗？",
+           "在沙发上用两个坐垫标出平时坐的位置，卷尺从左侧扶手拉到右侧。",
+           "展开毯子，拍清短边刻度。按两个坐垫的间距摆好，两边各留出垂下的部分。",
+           "请一人转身，把转身前后露出的坐垫边并排，标明这次的座位间距。"),
+     Pitch("One throw, two ends of the sofa", "People who share a blanket on movie nights", "When you turn over, what happens on my side?",
+           "Mark the two usual seats with cushions. Stretch a tape across the sofa.",
+           "Measure the short edge, lay the throw over both seats and show the overhang on each side.",
+           "Have one person turn. Compare the exposed edges before and after, with the seat spacing in view.")),
+]
+ROLLER = [
+    (Pitch("洗完滚轮，缝里还藏着水吗？", "用完按摩滚轮要收进抽屉的人", "先别收起来，看一眼滚轮和支架的接缝。",
+           "用侧光照亮轴边，先拍同款说明里的清洁方法。没有说明就停在这里。",
+           "按说明清洁、擦干，在白纸上方慢慢转动滚轮，把接缝拍近。",
+           "定格轴边和纸面，圈出能看到的水迹或标明本次未见水迹，不推断卫生效果。"),
+     Pitch("Before the roller goes back in the drawer", "People putting away a face roller after cleaning", "What stays in the gap by the axle?",
+           "Light the axle from the side. Show the cleaning directions for this model. Stop if unavailable.",
+           "Clean and dry as directed. Slowly turn the roller above white paper with the seam in close-up.",
+           "Freeze on the joint and paper. Mark visible moisture or report none seen in this trial. Avoid hygiene claims.")),
+]
 FAMILIES = (
-    (r"单肩包|通勤包|托特包|帆布包|背包|手提包|双肩包|斜挎包|\b(?:shoulder bag|handbag|backpack|tote|messenger bag)s?\b", BAG),
+    (r"单肩包|通勤包|托特包|帆布包|背包|手提包|双肩包|斜挎包|书包|旅行包|\b(?:shoulder bag|handbag|backpack|tote(?: bag)?|messenger bag)s?\b", BAG),
     (r"台灯|阅读灯|书桌灯|桌灯|床头灯|\b(?:lamps?|reading lights?)\b", LIGHT),
-    (r"保温杯|水杯|水瓶|运动水壶|保温壶|\b(?:water bottles?|vacuum bottles?|flasks?)\b", BOTTLE),
+    (r"保温杯|水杯|水瓶|杯子|运动水壶|保温壶|水壶|\b(?:water bottles?|vacuum bottles?|bottles?|flasks?|tumblers?)\b", BOTTLE),
     (r"耳机|耳麦|\b(?:headphones?|headsets?|earbuds?|earphones?)\b", HEADPHONES),
     (r"精华液|精华露|精华|\bserums?\b", SERUM),
     (r"手账|手帐|计划本|便签本|日程本|\bplanners?\b", PLANNER),
     (r"唇油|唇釉|唇彩|\blip (?:oils?|glazes?|gloss)\b", LIP),
     (r"马克杯|咖啡杯|陶瓷杯|\b(?:ceramic cups?|coffee cups?|mugs?)\b", CUP),
+    (r"针织毯|毛毯|盖毯|薄毯|毯子|\b(?:throws?|blankets?)\b", THROW),
+    (r"面部滚轮|按摩滚轮|美容滚轮|\bface rollers?\b", ROLLER),
+    (r"弹力带|阻力带|拉力带|\bresistance (?:bands?|sets?)\b", []),
+    (r"衬衫|外套|连衣裙|卫衣|运动鞋|毛衣|短袖|键盘|手表|手机壳|\b(?:shirts?|jackets?|sweaters?|keyboards?|watches|watch|phone cases?)\b", []),
     (r"手机支架|\bphone stands?\b", STAND),
 )
 
@@ -248,13 +273,124 @@ REFERENCE_TOPICS = {
 }
 
 
+# A brief can name a prop or an excluded product before the subject.
+EXCLUDE = re.compile(r"不要|不讲|不拍|不测|不选|不做|不是|跳过|别(?:讲|拍|说|选|演示|提|测|写)|排除|忽略|去掉|无需|\b(?:skip|ignore|exclude|without|except|not|don['’]t)\b", re.I)
+FOCUS = re.compile(r"主角|主推|[只仅](?:讲|拍|测|看|选|做)|聚焦|重点|改成|改拍|\b(?:focus on|feature|hero|only|instead)\b", re.I)
+CLAUSE = re.compile(r"[，,。.!！?？；;\n]|而是|但是|但要|\bbut\b", re.I)
+
+
+def _focus(text):
+    best, name, family = (-1, 0, 0), "", []
+    for index, clause in enumerate(CLAUSE.split(text)):
+        for pattern, pitches in FAMILIES:
+            for m in re.finditer(pattern, clause, re.I):
+                before = clause[:m.start()]
+                after = clause[m.end():]
+                chosen = FOCUS.search(before)
+                if EXCLUDE.search(before[chosen.end() if chosen else 0:]) or re.match(r"(?:只当道具|只是背景|不要拍|不出镜|不要讲)", after):
+                    continue
+                weight = 2 if re.search(r"(?:里(?:面)?(?:放着?|装着?)?的?|内的|中的)$", before) else 0
+                if chosen or re.match(r"(?:才?是主角|为主角|\s+only\b)", after, re.I):
+                    weight += 4
+                priority = (weight, -index, -m.start())
+                if priority > best:
+                    best, name, family = priority, m.group(), pitches
+    return name, family
+
+
+def product_focus(text):
+    """Return the original product noun, never the rest of the brief."""
+    return _focus(text)[0]
+
+
+def _test_pitch(key, name, family, english, category="", source=""):
+    def t(zh, en):
+        return en if english else zh
+
+    check = purchase.check_for(key, name, t)
+    if purchase.mismatched(check, name, category, source):
+        return None
+    if key == "hands" and family is BAG:
+        return BAG[0][int(english)]
+    if key == "size" and family is THROW:
+        return THROW[0][int(english)]
+    if key == "leak" and family is BOTTLE:
+        return Pitch(t("杯盖密封吗？纸巾上看水印", "A lid seal test on dry tissue"),
+                     t("常把水杯横放进通勤包的人", "Commuters who pack a bottle sideways"),
+                     t("平放进包，杯口这一圈会湿吗？", "Sideways in a bag. Will the rim stay dry?"),
+                     t("近拍杯盖、密封圈和说明书。未注明可横放就停在标注处，先向商家确认。", "Show the lid seal and care guide. Stop here if sideways use is unclear."),
+                     t("按说明装常温水，擦干杯口。在干纸巾上横放，计时器和杯盖保持同框。", "If permitted, fill with room-temperature water and dry the rim. Lay it on dry tissue beside a timer."),
+                     t("一镜翻开纸巾，标出水迹或本次未见水迹，注明时长和水位。", "Lift the tissue in one continuous take. Show any moisture or its absence, duration and fill level."))
+    if key == "battery" and family is HEADPHONES:
+        return Pitch(t("地铁坐完一趟，耳机还剩多少电？", "How much battery does one commute use?"),
+                     t("每天戴耳机往返、途中不方便充电的人", "Commuters without a chance to charge between trips"),
+                     t("出门和到站都不充电，电量差几格？", "No top-ups. How far does the battery drop between stops?"),
+                     t("进站前录下左右耳电量、音量和时间。若支持降噪，拍清开关状态。", "Show both battery readings, volume and time before the ride. Show noise cancellation if available."),
+                     t("保持设置，出站后再录同一页，遮住设备名和通知。", "Keep settings fixed. Record the same screen after the trip, hiding device names and notifications."),
+                     t("把两次读数和通勤时长放在一起。只报本次差值，不推算全天续航。", "Pair both readings with trip length. Report this change only, without projecting all-day life."))
+    if key == "offline" and family is LIGHT:
+        return Pitch(t("断网后，灯身上哪个按键还管用？", "Which lamp controls work offline?"),
+                     t("宿舍断网后还想调亮度的人", "Students reading after the dorm Wi-Fi goes offline"),
+                     t("不用手机，今晚这盏灯怎么调？", "No phone. How do I dim this lamp tonight?"),
+                     t("先拍型号与调光说明。把灯和白纸放在一起，锁定相机曝光。", "Show the model and dimming instructions. Lock exposure on the lamp and a white page."),
+                     t("仅断开测试设备的网络，拍清连接状态，按说明试一次灯身调光。", "Disconnect the test device from the network. Film its connection status and try the listed controls."),
+                     t("同机位对照按键前后纸面的变化。没有对应按键就拍清说明里的操作限制。", "Pair the page before and after the press. If no such control exists, show the documented limits."))
+    titles = {
+        "pump": ("连按两次，手心里是一样多吗？", "Do two full pumps look alike?"),
+        "swatch": ("补涂一层，窗边再看一次", "One more layer in the same daylight"),
+        "week": ("周末那两格，写得下所有安排吗？", "Will weekend plans fit in those two boxes?"),
+        "volume": ("把常喝的那杯倒进去，杯口还差多少？", "How much room above your usual pour?"),
+        "case": ("手机不摘壳，侧面看支架", "A side view with the case on"),
+        "resistance": ("先遮住颜色，找出每条带子的阻力", "Can you match each band without its color?"),
+        "wash": ("先翻洗标，再决定要不要机洗", "Read the label before machine washing"),
+    }
+    headline = t(*titles[key]) if key in titles else check.topic
+    return Pitch(headline, t("下单前想确认"+check.topic+"的人", "Shoppers checking "+check.topic),
+                 check.question, check.action, check.compare, t("留证 · ", "Capture · ")+check.proof)
+
+
 def pitches_for(subject, english=False, *, include_scenes=False):
-    matches = [(match.start(), pitches) for pattern, pitches in FAMILIES
-               if (match := re.search(pattern, subject, re.I))]
-    specific = min(matches, key=lambda item: item[0])[1] if matches else []
-    if not specific and include_scenes and re.search(r"宿舍|学生|早八|\b(?:dorm|student)s?\b", subject, re.I):
-        specific = STUDENT
-    return [pair[int(english)] for pair in (specific + GENERAL)[:3]]
+    noun, family = _focus(subject)
+    if not noun and include_scenes and re.search(r"宿舍|学生|早八|\b(?:dorm|student)s?\b", subject, re.I):
+        family = STUDENT
+    clauses = CLAUSE.split(subject)
+    request = " ".join(c for c in clauses if not EXCLUDE.search(c))
+    no_bag = any(EXCLUDE.search(c) and purchase.BAG.search(c) for c in clauses)
+    key = "leak" if re.search(r"密封|\blid seal\b", request, re.I) else purchase.topic(request)
+    if key not in {"detail", "use"}:
+        pitch = _test_pitch(key, noun or subject, family, english)
+        if pitch:
+            if no_bag and family is BOTTLE and key == "leak":
+                pitch = pitch._replace(viewer="People carrying a bottle sideways" if english else "需要把水杯横放的人",
+                                       hook="Will the rim stay dry on its side?" if english else "杯子横着放，杯口这一圈会湿吗？")
+            return [pitch]
+    if no_bag and family is BOTTLE:
+        family = family[1:]
+    # Sparse input earns one concrete check. Unrelated filler dilutes a usable shot list.
+    return [pair[int(english)] for pair in (family or GENERAL[1:2])]
+
+
+def selected_pitch(name, text, english):
+    """Resolve the board's heading against our own shots. Never treat brief text as proof."""
+    lines = text.strip().splitlines()
+    if len(lines) < 2 or not name:
+        return None
+    source_en = lines[0] == "Product · " + name
+    if not source_en and lines[0] != "主角 · " + name:
+        return None
+    prefix = "Topic · " if source_en else "选题 · "
+    if not lines[1].startswith(prefix):
+        return None
+    title = lines[1][len(prefix):].strip()
+    for i, pitch in enumerate(pitches_for(name, source_en)):
+        if pitch.title == title:
+            return pitches_for(name, english)[i]
+    _, family = _focus(name)
+    for key in purchase.TOPICS:
+        pitch = _test_pitch(key, name, family, source_en)
+        if pitch and pitch.title == title:
+            return _test_pitch(key, name, family, english)
+    return None
 
 
 def shooting_text(pitch, english):
@@ -263,17 +399,50 @@ def shooting_text(pitch, english):
     return "\n".join([pitch.title, *(f"{label} · {value}" for label, value in zip(labels, pitch[1:]))])
 
 
+def video_comparison(db, scope, category):
+    """Compare like-for-like video records. A video's GMV does not belong to any one product."""
+    if not category:
+        return []
+    # Exclude category or format changes, partial periods and estimated amounts.
+    # For even cohorts choose the lower of the two middle ranks, never a synthetic video.
+    rows = db.execute("""
+        WITH totals AS (
+            SELECT id, SUM(gmv_units) amount, SUM(views) views, COUNT(gmv_estimated) known
+            FROM analytics_daily
+            WHERE source=:source AND market=:market AND kind='videos' AND category=:category
+              AND segment='video' AND date BETWEEN :start_date AND :date
+              AND COALESCE(gmv_estimated,0)=0
+            GROUP BY id HAVING COUNT(*)=:days
+        ), ranked AS (
+            SELECT *, ROW_NUMBER() OVER (ORDER BY amount DESC,id) position, COUNT(*) OVER () samples
+            FROM totals
+        )
+        SELECT d.id,d.name,d.script,d.image_key,d.kind,r.position,r.samples,r.amount,r.views,r.known
+        FROM ranked r JOIN analytics_daily d ON d.id=r.id AND d.source=:source AND d.market=:market
+            AND d.kind='videos' AND d.date=:date
+        WHERE r.samples>=2 AND r.position IN (1,r.samples/2+1)
+        ORDER BY r.position
+    """, {**scope, "category":category})
+    result = []
+    for row in rows:
+        item = dict(row)
+        item["gmv"] = analytics.money_text(item.pop("amount"))
+        item["basis_known"] = item.pop("known") == scope["days"]
+        result.append(item)
+    return result
+
+
 def board(db, params):
     scope = analytics.scope_for(db, params)
     ranked = analytics.ranking_page(db, scope, {"kind": "products", "limit": 20})["items"]
-    products = [{key: row[key] for key in ("id", "name", "kind", "image_key")} for row in ranked]
+    products = [{key: row[key] for key in ("id", "name", "kind", "image_key", "category", "updated_at")} for row in ranked]
     subject = params.get("subject", "").strip()
     if len(subject) > 1500:
         raise ValueError("商品名称过长")
     product = None
     product_id = params.get("product_id")
     if product_id:
-        row = db.execute("""SELECT id,name,kind,image_key FROM analytics_daily
+        row = db.execute("""SELECT id,name,kind,image_key,category,date AS updated_at FROM analytics_daily
             WHERE source=:source AND market=:market AND kind='products' AND id=:product_id
               AND date BETWEEN :start_date AND :date ORDER BY date DESC LIMIT 1""", {**scope, "product_id": product_id}).fetchone()
         if row is None:
@@ -282,7 +451,7 @@ def board(db, params):
         subject = product["name"]
     elif subject:
         # Existing name-only bookmarks can identify a product only when its latest name is unique.
-        matches = db.execute("""SELECT d.id,d.name,d.kind,d.image_key FROM analytics_daily d
+        matches = db.execute("""SELECT d.id,d.name,d.kind,d.image_key,d.category,d.date AS updated_at FROM analytics_daily d
             WHERE d.source=:source AND d.market=:market AND d.kind='products' AND d.name=:subject
               AND d.date BETWEEN :start_date AND :date AND NOT EXISTS(
                 SELECT 1 FROM analytics_daily s WHERE s.source=d.source AND s.market=d.market
@@ -295,26 +464,84 @@ def board(db, params):
     reviewed, library = reference_catalog.references()
     result = {**scope, "products": products, "product": product, "subject": subject, "cards": cards,
               "linked_videos": analytics.product_video_links(db,scope,"products",product["id"]) if product else [],
+              "comparison": video_comparison(db, scope, product["category"]) if product else [],
               "references_reviewed": reviewed}
 
-    def add(name, product, pitch):
-        topic = REFERENCE_TOPICS.get(pitch)
-        cards.append({"subject": name, "product": product, **pitch._asdict(), "topic": topic,
-                      "references": library.get(topic, [])})
+    # A video may have been reassigned. Read the title on the last day it was
+    # linked to this product, not a later title from a different product.
+    targets = [product] if product else ([] if subject else products)
+    title_cues = {}
+    if targets:
+        ids = {f"item{i}": item["id"] for i, item in enumerate(targets)}
+        slots = ",".join(":"+key for key in ids)
+        for row in db.execute(f"""
+            WITH links AS (
+                SELECT product_id,id,name,date AS last_seen,
+                    ROW_NUMBER() OVER (PARTITION BY product_id,id ORDER BY date DESC) AS seq
+                FROM analytics_daily WHERE kind='videos' AND source=:source AND market=:market
+                  AND product_id IN ({slots}) AND date BETWEEN :start_date AND :date
+            )
+            SELECT product_id,id,name,last_seen FROM links WHERE seq=1 ORDER BY last_seen DESC,id
+        """, {**scope, **ids}):
+            key = purchase.topic(row["name"])
+            if key not in {"detail","use"}:
+                title_cues.setdefault(row["product_id"], {}).setdefault(key, dict(row))
+
+    def stories(name, record):
+        def t(zh, en):
+            return en if english else zh
+
+        seen = set()
+
+        def card(pitch, angle, item=None, video=None):
+            topic = REFERENCE_TOPICS.get(pitch)
+            seen.add(pitch.title)
+            return {"subject": name, "product": record, **pitch._asdict(), "topic": topic,
+                    "references": library.get(topic, []), "angle": angle, "video": video,
+                    "evidence": {"source": item.source, "text": item.text} if item else None}
+
+        if record:
+            _, family = _focus(name)
+            reviews = analytics.profile_for(db, scope, record).get("reviews", [])
+            items = purchase.observations(purchase.review_rows(reviews, record["id"], record["updated_at"], scope, t))
+            # Unknown-date reviews remain explicitly labelled and cannot outrank dated questions.
+            cues = {}
+            for item in sorted(purchase.candidates(items), key=lambda r: r.source.endswith(t("评价日期未知", "review date unknown"))):
+                cues.setdefault(item.topic, item)
+            titles = title_cues.get(record["id"], {})
+            for key in titles:
+                cues.setdefault(key, None)
+            for key, item in cues.items():
+                pitch = _test_pitch(key, name, family, english, record["category"], item.text if item else titles[key]["name"])
+                if pitch and pitch.title not in seen:
+                    yield card(pitch, key, item, titles.get(key))
+                    if len(seen) == 3:
+                        return
+        for index, pitch in enumerate(pitches_for(name, english)):
+            if pitch.title in seen or (seen and pitch in GENERAL[1]):
+                continue
+            yield card(pitch, f"scene-{index}")
+            if len(seen) == 3:
+                return
 
     if subject:
-        for pitch in pitches_for(subject, english):
-            add(subject, product, pitch)
+        cards.extend(stories(subject, product))
     elif products:
-        # Lead with different product stories before filling spare slots with other angles.
-        candidates = [(p, pitches_for(p["name"], english)) for p in products]
-        seen = set()
-        for position in range(3):
-            for product, pitches in candidates:
-                pitch = pitches[position]
-                if pitch.title not in seen:
-                    seen.add(pitch.title)
-                    add(product["name"], product, pitch)
+        # Lead with different products. Fill from other scenes only when the scope is small.
+        seen, spare = set(), []
+        for record in products:
+            options = list(stories(record["name"], record))
+            choice = next((card for card in options if card["title"] not in seen), None)
+            if choice:
+                cards.append(choice)
+                seen.add(choice["title"])
                 if len(cards) == 3:
                     return result
+            spare.extend(options)
+        for card in spare:
+            if card["title"] not in seen:
+                cards.append(card)
+                seen.add(card["title"])
+                if len(cards) == 3:
+                    break
     return result

@@ -145,6 +145,7 @@ export async function renderContent(root, c, { get, esc, download }) {
       </div>
       <div class="tf-form" data-tab="gallery" hidden>
         ${input('对外标题（可留空）', 'publicTitle') + multi('图文正文', 'body', '在此改写商品卖点、步骤和规格') + input('标签', 'tags') + input('每张静图展示秒数', 'seconds', '3', 'type="number" min="0.25" max="15" step="0.25"')}
+        <div data-preflight hidden></div>
         <div data-timing hidden>
           <label class="ct-check"><input type="checkbox" name="timed">按已保存脚本配时，将口播写入共享视频和交付包字幕</label>
           <small data-timing-note></small>
@@ -315,8 +316,31 @@ export async function renderContent(root, c, { get, esc, download }) {
         .join('') || '<p class="muted">该市场暂无匹配的素材。</p>';
     order();
   }
+  function preflight() {
+    const panel=q('[data-preflight]'), items=picked();
+    panel.hidden=!items.length;
+    if (panel.hidden) return panel.replaceChildren();
+    const first=items[0], clips=items.filter(a=>a.mime==='video/mp4');
+    const notes=[items.length+t(' 项',' items')];
+    const review=items.filter(a=>!['approved','adopted'].includes(a.state) || a.rights!=='export');
+    if (review.length) notes.push(review.length+t(' 项待质检或授权',' need review or rights'));
+    if (new Set(items.map(a=>a.sku).filter(Boolean)).size>1) notes.push(t('多个 SKU，请逐页核对','Multiple SKUs. Check each page.'));
+    const still=first.mime.startsWith('image/');
+    const frame=still?'<div class="ct-proof-pair"><img alt="'+t('首图','Cover')+'" src="'+url(first.id)+'">'+
+      '<img alt="'+t('居中方裁预览','Square preview')+'" src="'+url(first.id)+'"></div>':'';
+    const clipNotes=clips.map(a=>{
+      const m=a.details;
+      const state=m.audio===false?t('静音','Silent'):m.audio?t('有音轨','Audio track present'):t('音轨待核对','Check audio');
+      return '<li data-source-text>'+esc([a.name,state,m.seconds+' s',m.timeline?.length && m.timeline.length+t(' 段字幕',' captions'),
+        m.illustration && t('结构示意','Illustration')].filter(Boolean).join(' · '))+'</li>';
+    }).join('');
+    panel.innerHTML='<strong>'+t('交付预览','Delivery preview')+'</strong> · '+esc(notes.join(' · '))+frame+
+      (still?'<small>'+t('首图与方裁预览。核对主体和规格是否完整，下载保留原比例。','First image and square crop. Check subject and specs. Downloads keep the original ratio.')+'</small>':'')+
+      (clipNotes?'<ul>'+clipNotes+'</ul>':'');
+  }
   function order() {
     selected = selected.filter(find);
+    if (!q('[data-tab="gallery"]').hidden) preflight();
     updateReview();
     q('[data-order]').innerHTML =
       picked()
@@ -347,6 +371,7 @@ export async function renderContent(root, c, { get, esc, download }) {
     q('[data-lock]').textContent = '锁定 ' + locks[val('category')] + '。保持全部且没有新要求时只预览原图。';
   }
   function tab(id) {
+    if (id==='gallery') preflight();
     root.querySelectorAll('[data-tab]').forEach((el) => (el.hidden = el.dataset.tab !== id));
     root
       .querySelectorAll('.ct-tabs button')

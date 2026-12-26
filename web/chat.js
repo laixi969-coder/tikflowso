@@ -17,7 +17,13 @@ const copy={
   versions:['载入已保存版本','Load a saved version'],replace:['放弃未保存的改动并载入所选版本？','Discard unsaved changes and load this version?'],
   local:['本地模板按所选对象、市场和日期查询。可用筛选字段限定对象，再编辑生成的草稿。','Local templates use the selected objects, market and dates. Set the object filter to narrow the results, then edit the generated draft.'],
   cloud:['工作区授权后，提问与当前查询结果会发送到指定模型。评论和历史对话由账户页单独控制。','The designated model receives the question and current evidence when the workspace permits it. Account settings control comments and conversation history.'],
-  day:['天','days']
+  blind:['盲选最近两版','Blind review of last two versions'],prefer:['选','Choose'],preferred:['本次选择','Selected'],
+  neither:['两版都需修改','Both need changes'],dismiss:['关闭','Close'],adopt:['载入所选稿','Load selected draft'],
+  criteria:['请同事先看稿，再看版本号。哪一版更快说清顾虑、给出能拍的证据，且没有多承诺？选择仅供本次编辑。','Hide version numbers until your reviewer picks. Which draft gets to the question sooner and shows evidence without overpromising? Choices stay in this editor.'],
+  day:['天','days'],brief:['渠道、受众与目标（可选）','Channel, audience & goal (optional)'],
+  channel:['渠道','Channel'],audience:['受众','Audience'],goal:['目标','Goal'],
+  note:['小红书','Xiaohongshu'],video:['短视频','Short video'],live:['抖音直播','Douyin Live'],
+  saves:['收藏','Saves'],clicks:['商品点击','Product clicks'],discussion:['评论','Comments']
 };
 const questions=[
   ['哪个商品销量最高？','Which products sell the most?'],
@@ -38,6 +44,8 @@ export async function renderChat(root,c,{get,form,panel,esc,scopeFor,mountForm,s
   let active='',category='',loaded=[],version=0,selectedCue=null;
   let submitResearch=researchSender();
   const edits=new Map();
+  const choice=(name,options)=>'<label>'+label(name)+'<select name="'+name+'"><option value="">—</option>'+
+    options.map(k=>'<option value="'+k+'" data-chat-label="'+k+'"></option>').join('')+'</select></label>';
   root.innerHTML=panel(label('title'),
     '<div class="tf-inline"><label>'+label('history')+' <select data-history><option value="">'+esc(word('fresh'))+'</option></select></label><button type="button" class="btn" data-new>'+label('fresh')+'</button><button type="button" class="btn" data-remove-chat>'+label('remove')+'</button></div>'+ 
     '<div data-turns></div>'+form('gen',
@@ -45,6 +53,9 @@ export async function renderChat(root,c,{get,form,panel,esc,scopeFor,mountForm,s
       '<div data-skill-fields hidden><div class="tf-inline"><strong data-selected-skill></strong><button class="btn" type="button" data-clear-skill>'+label('general')+'</button></div>'+
       '<div data-product-field hidden><label>'+label('product')+'<input name="product_id" maxlength="160"></label></div>'+
       '<div data-language-field hidden><label>'+label('language')+'<select name="language"><option value="" data-chat-label="automatic"></option><option value="zh-CN">中文</option><option value="en-US">English</option></select></label></div>'+
+      '<details data-brief hidden><summary>'+label('brief')+'</summary><div class="tf-inline">'+
+      choice('channel',['note','video','live'])+'<label>'+label('audience')+'<input name="audience" maxlength="80"></label>'+
+      choice('goal',['saves','clicks','discussion'])+'</div></details>'+
       '<label data-focus-field>'+label('focus')+'<input name="focus" maxlength="160"></label>'+
       '<div data-selected-cue hidden><p data-source-text></p><button type="button" class="btn" data-clear-cue>'+label('clearCue')+'</button></div>'+
       '<label data-comments-field hidden>'+label('comments')+'<textarea rows="4" name="comments" maxlength="6000"></textarea></label></div>'+
@@ -72,6 +83,12 @@ export async function renderChat(root,c,{get,form,panel,esc,scopeFor,mountForm,s
     root.querySelector('[data-skill-fields]').hidden=!skill;
     root.querySelector('[data-product-field]').hidden=id!=='creator_fit';
     root.querySelector('[data-language-field]').hidden=!['video_script','community'].includes(id);
+    const brief=root.querySelector('[data-brief]');
+    brief.hidden=root.querySelector('[data-language-field]').hidden;
+    if(replaceText && brief.hidden){
+      brief.open=false;
+      brief.querySelectorAll('input,select').forEach(field=>field.value='');
+    }
     const focusLabel=root.querySelector('[data-focus-field] span');
     focusLabel.dataset.chatLabel=id==='creator_fit'?'creator':'focus';
     focusLabel.textContent=word(focusLabel.dataset.chatLabel);
@@ -104,7 +121,8 @@ export async function renderChat(root,c,{get,form,panel,esc,scopeFor,mountForm,s
       [['','unknown'],['1','yes'],['0','no']].map(([v,key])=>'<option value="'+v+'" '+(v===(a.shootable==null?'':String(Number(a.shootable)))?'selected':'')+'>'+esc(word(key))+'</option>').join('')+'</select></label>':'';
     const versions=a.revision>1?'<label>'+esc(word('versions'))+'<select data-load-version="'+i+'">'+
       Array.from({length:a.revision},(_,j)=>'<option value="'+(a.revision-j)+'">v'+(a.revision-j)+'</option>').join('')+'</select></label>':'';
-    return versions+review+'<div class="tf-inline"><button type="button" class="btn" data-save-draft="'+i+'">'+esc(word('save'))+'</button>'+
+    const blind=versions?'<button type="button" class="btn" data-blind="'+i+'">'+esc(word('blind'))+'</button>':'';
+    return versions+blind+review+'<div class="tf-inline"><button type="button" class="btn" data-save-draft="'+i+'">'+esc(word('save'))+'</button>'+
       '<button type="button" class="btn primary" data-save-draft="'+i+'" data-produce>'+esc(word('produce'))+'</button>'+
       '<small role="status" data-save-status>'+esc(edits.has(i)?word('unsaved'):a.revision?word('saved')+' v'+a.revision:'')+'</small></div>';
   }
@@ -158,8 +176,50 @@ export async function renderChat(root,c,{get,form,panel,esc,scopeFor,mountForm,s
     }catch(err){show(status,err.message,true);}
     finally{controls.forEach(el=>el.disabled=false);}
   }
+  async function compareDrafts(button) {
+    const i=Number(button.dataset.blind), a=loaded[i], box=button.closest('details');
+    const dialog=document.createElement('dialog');
+    dialog.className='draft-compare';
+    button.disabled=true;
+    try {
+      const pair=await Promise.all([a.revision-1,a.revision].map(revision=>get('assistant/draft?'+
+        new URLSearchParams({chat:select.value,turn:a.turn,revision}))));
+      if(!button.isConnected || loaded[i]!==a)return;
+      if(crypto.getRandomValues(new Uint8Array(1))[0]&1)pair.reverse();
+      dialog.innerHTML='<h3>'+esc(word('blind'))+'</h3><p>'+esc(word('criteria'))+'</p><div class="draft-pair">'+
+        pair.map((r,n)=>'<section><strong>'+('AB'[n])+'</strong><p data-source-text>'+esc(r.draft)+'</p>'+
+        '<button type="button" class="btn" data-vote="'+n+'">'+esc(word('prefer'))+' '+('AB'[n])+'</button></section>').join('')+
+        '</div><footer><button type="button" class="btn" data-vote="both">'+esc(word('neither'))+'</button>'+
+        '<button type="button" class="btn" data-dismiss>'+esc(word('dismiss'))+'</button></footer>';
+      dialog.addEventListener('close',()=>dialog.remove());
+      dialog.onclick=event=>{
+        if(event.target.hasAttribute('data-dismiss'))return dialog.close();
+        if(event.target.hasAttribute('data-adopt')){
+          const selectVersion=box.querySelector('[data-load-version]');
+          selectVersion.value=event.target.dataset.adopt;
+          dialog.close();
+          return changeDraft(selectVersion,true);
+        }
+        const vote=event.target.dataset.vote;
+        if(vote===undefined)return;
+        dialog.querySelectorAll('[data-vote]').forEach(b=>b.remove());
+        dialog.querySelectorAll('section strong').forEach((el,n)=>{
+          el.textContent+=' · v'+pair[n].revision;
+          if(String(n)===vote)el.textContent+=' · '+word('preferred');
+        });
+        if(vote!=='both') dialog.querySelector('footer').insertAdjacentHTML('afterbegin',
+          '<button type="button" class="btn primary" data-adopt="'+pair[vote].revision+'">'+esc(word('adopt'))+'</button>');
+      };
+      root.append(dialog);
+      dialog.showModal();
+    }catch(err){show(box.querySelector('[data-save-status]'),err.message,true);}
+    finally{button.disabled=false;}
+  }
+
   turns.onchange=e=>{if(e.target.hasAttribute('data-load-version'))changeDraft(e.target,true);};
   turns.onclick=e=>{
+    const blind=e.target.closest('[data-blind]');
+    if(blind)return compareDrafts(blind);
     const use=e.target.closest('[data-use-cue]');
     if(use){
       if(!send.disabled){
@@ -235,6 +295,14 @@ export async function renderChat(root,c,{get,form,panel,esc,scopeFor,mountForm,s
           if(decision_id)Object.assign(params,{decision_id,decision_version});
         }
       }
+      if(['video_script','community'].includes(active)){
+        const en=(d.language||document.documentElement.lang)==='en-US';
+        const instructions=['channel','audience','goal'].filter(k=>d[k]?.trim()).map(k=>{
+          const value=k==='audience'?d[k].trim():copy[d[k]][+en];
+          return copy[k][+en]+(en?': ':'：')+value+(en?'.':'。');
+        });
+        if(instructions.length)d.text+='\n'+instructions.join(en?' ':'');
+      }
       const a=await submitResearch({...scopeFor(selectedCue?.scope||c),...params,text:d.text,locale:document.documentElement.lang,chat:select.value||null},
         body=>get('assistant/ask',body));
       if(!select.value){select.add(new Option(d.text.trim().slice(0,80),a.chat),1);select.value=String(a.chat);}
@@ -245,5 +313,8 @@ export async function renderChat(root,c,{get,form,panel,esc,scopeFor,mountForm,s
   });
   const requested=String(c.params?.chat||'');
   if(!requested && productId && (skills.get(c.params.skill)?.kind==='products'||c.params.skill==='creator_fit'))selectSkill(c.params.skill);
+  if(!requested && productId && active==='video_script' && c.params.shot){
+    input.value=c.params.shot.slice(0,input.maxLength);
+  }
   if(requested&&history.items.some(h=>String(h.id)===requested)){select.value=requested;await switchChat();}
 }

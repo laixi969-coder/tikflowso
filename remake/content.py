@@ -126,37 +126,38 @@ def delivery(db, user, data, *, review=False):
         quality.language(language)
     assets = [store.authorize(db, owner, ident, market=market, purpose="export") for ident in ids]
     copy = [store.text(data, k, 10000) for k in ("title", "body", "tags")]
-    if not review and not any(copy) and not data.get("review"):
-        return assets, copy
-    plan = store.text(data, "plan", 150)
-    if not plan or not market:
-        raise ws.RequestError(409, "请先确认方案名称、目标市场及交付文案")
-    versions = [[a["id"], a["digest"], a["details"].get("review_id")] for a in assets]
-    digest = hashlib.sha256(dumps([market, language, plan, versions, copy]).encode()).hexdigest()
+    if review or any(copy) or data.get("review"):
+        plan = store.text(data, "plan", 150)
+        if not plan or not market:
+            raise ws.RequestError(409, "请先确认方案名称、目标市场及交付文案")
+        versions = [[a["id"], a["digest"], a["details"].get("review_id")] for a in assets]
+        digest = hashlib.sha256(dumps([market, language, plan, versions, copy]).encode()).hexdigest()
+        if not review and not db.execute(
+            "SELECT 1 FROM content_delivery_reviews WHERE id=? AND owner=? AND actor=? AND digest=?",
+            (store.text(data, "review", 64), owner, user["id"], digest),
+        ).fetchone():
+            raise ws.RequestError(409, "方案、文案或素材版本未通过当前审核，请重新核对后下载")
     if review:
         checks = data.get("checks")
         if not isinstance(checks, dict) or not all(checks.get(k) is True for k in ("copy", "order")):
             raise ValueError("请核对标题、正文、标签中的价格规格及交付顺序")
-        fields = [("所选 SKU", " ".join(a["sku"] for a in assets)),
-                  *zip(("标题", "正文", "标签"), copy)]
-        for page_no, a in enumerate(assets, 1):
-            for cue in a["details"].get("timeline", []):
-                fields.append((f"第 {page_no} 项 {cue['start']} 秒字幕", cue["text"]))
-            for label in a["details"].get("labels", []):
-                x, y = label["box"][:2]
-                fields.append((f"第 {page_no} 页排字（左 {x}，上 {y}）", label["text"]))
-        quality.consistent(fields)
+    # Even a media-only export may carry on-image text or timed captions.
+    fields = [("所选 SKU", " ".join(a["sku"] for a in assets)),
+              *zip(("标题", "正文", "标签"), copy)]
+    for page_no, a in enumerate(assets, 1):
+        for cue in a["details"].get("timeline", []):
+            fields.append((f"第 {page_no} 项 {cue['start']} 秒字幕", cue["text"]))
+        for label in a["details"].get("labels", []):
+            x, y = label["box"][:2]
+            fields.append((f"第 {page_no} 页排字（左 {x}，上 {y}）", label["text"]))
+    quality.consistent(fields)
+    if review:
         token = db.execute(
             """INSERT INTO content_delivery_reviews VALUES(?,?,?,?,?,?)
                ON CONFLICT(owner,actor,digest) DO UPDATE SET reviewed=excluded.reviewed RETURNING id""",
             (uid(), owner, user["id"], digest, dumps({"copy": True, "order": True}), ws.now()),
         ).fetchone()[0]
         return {"review": token}
-    if not db.execute(
-        "SELECT 1 FROM content_delivery_reviews WHERE id=? AND owner=? AND actor=? AND digest=?",
-        (store.text(data, "review", 64), owner, user["id"], digest),
-    ).fetchone():
-        raise ws.RequestError(409, "方案、文案或素材版本未通过当前审核，请重新核对后下载")
     return assets, copy
 
 
@@ -180,15 +181,16 @@ def archive(db, user, data):
                     **{
                         k: a["details"][k]
                         for k in ("platform", "product", "scene", "width", "height", "seconds", "fps", "ai",
-                                  "date", "days", "language", "illustration")
+                                  "date", "days", "language", "illustration", "audio")
                         if k in a["details"]
                     },
                 }
             )
             if cues := a["details"].get("timeline"):
                 track = f"{i:02d}.srt"
-                z.writestr(track, video_edits.captions(cues, a["details"]["seconds"]))
-                manifest[-1]["subtitles"] = track
+                subtitles = video_edits.captions(cues, a["details"]["seconds"]).encode("utf-8")
+                z.writestr(track, subtitles)
+                manifest[-1].update(subtitles=track, subtitles_sha256=hashlib.sha256(subtitles).hexdigest())
             if a["details"].get("kind") == "motion":
                 parent = store.authorize(db, ws.workspace(user), a["parents"][0], purpose="export")
                 still = f"{i:02d}-still.{EXT[parent['mime']]}"

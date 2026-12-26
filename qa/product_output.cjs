@@ -69,6 +69,10 @@ module.exports = async function run(base, page, post, fixture, output) {
   }
   async function download(name, body) {
     await click('tab-gallery');
+    const proof=page.locator('[data-preflight]');
+    if (name==='video')assert.match(await proof.innerText(),/静音.*4 段字幕.*结构示意/);
+    else assert.equal(await proof.locator('img').count(),2);
+    await proof.screenshot({path:path.join(output,name+'-check.png')});
     await field('publicTitle').fill(pages[0][1]);
     await field('body').fill(body + '\n画面为结构示意，适配请以实物为准。');
     await field('tags').fill('#手机支架 #带壳适配');
@@ -89,6 +93,15 @@ module.exports = async function run(base, page, post, fixture, output) {
       await modal.locator('details summary').click();
       await modal.locator('[name=kicker]').fill('0'+(i+1)+' / 04    折叠手机支架    ·    结构示意');
       await modal.locator('[name=subhead]').fill(pages[i][2]);
+      if (i===0) {
+        assert.equal(await modal.locator('[data-layout] canvas').count(),3);
+        await modal.locator('[data-layout=bottom]').click();
+        await modal.locator('[data-square]').check();
+        assert.ok(await modal.locator('[data-layout] canvas').evaluateAll(list=>list.every(c=>c.width===c.height)));
+        await modal.locator('[data-square]').uncheck();
+        await modal.locator('[data-layout=paper]').click();
+        await modal.locator('details').screenshot({path:path.join(output,'cover-choices.png')});
+      }
       await modal.locator('[data-act=heading]').click();
       assert.equal(await modal.locator('[data-labels] button').count(),3,await modal.locator('output').innerText());
       await modal.locator('[data-act=save]').click();

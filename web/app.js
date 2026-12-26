@@ -1320,8 +1320,12 @@ const trendLabels = {
   script: "脚本",
   category: "品类",
 };
+function filmingKey(idea) {
+  return JSON.stringify([idea.topic || idea.angle, idea.product?.id, idea.subject]);
+}
+
 function ideaConditions(idea) {
-  const key = JSON.stringify([idea.topic, idea.subject]);
+  const key = filmingKey(idea);
   const stored = history.state?.filming?.[key] || [];
   return Object.keys(conditionLabels).filter(k => stored.includes(k));
 }
@@ -1395,6 +1399,57 @@ function productVideoPanel(data, windowParams) {
         '当前来源和日期范围内没有记录与这个商品关联的视频。') + '</p>') + '</div></section>';
 }
 
+function inspirationComparison(data, params, en) {
+  if (!data.product?.category) return '';
+  const samples = data.comparison || [];
+  const title = en ? 'Compare videos in the same category' : '同品类视频对照';
+  const items = samples.map(v => {
+    const position = (en ? 'Rank ' : '排名 ') + v.position + ' / ' + v.samples;
+    return '<a class="related-card" href="' + esc(href("detail",{...params,kind:"videos",id:v.id})) + '">' + thumb(v) +
+      '<span><small>' + esc(position + ' · GMV ' + money(v.gmv,data.currency,false)) + '</small><b data-source-text>' + esc(v.name) + '</b>' +
+      (v.script ? '<small>' + (en ? 'Script tag' : '脚本标签') + ' · <span data-source-text>' + esc(v.script) + '</span></small>' : '') +
+      '</span>' + icon("next",14) + '</a>';
+  }).join('');
+  const prompt = en ? 'Check what each opening asks and when the proof appears. GMV covers the entire video. Ads and watch time are unknown.'
+    : '对照开场在问什么、证据第几秒出现。成交额属于整条视频，投放与留存未知，不能由排名推断原因。';
+  return '<section class="panel idea-comparison"><div class="panel-head"><h2>' + title + '</h2></div><div class="panel-body">' +
+    '<p class="muted"><span data-source-text>' + esc(data.product.category) + '</span> · ' + data.days +
+    (en ? ' complete days, excluding flagged estimates' : ' 天完整记录，排除标记为估算的成交额') + '</p>' +
+    (items ? '<div class="related-grid">' + items + '</div><p>' + prompt +
+      (samples.some(v=>!v.basis_known) ? (en ? ' Some records lack an estimation flag.' : ' 部分记录未说明是否为估算。') : '') +
+      '</p><a class="text-link" href="' + esc(href("tools",{...params,tool:"video"})) + '">' +
+      (en ? 'Check a local video by timestamp' : '用本地原片按时码核对') + ' →</a>' :
+      '<p>' + (en ? 'Fewer than two eligible videos.' : '符合条件的同类视频不足两条。') + '</p>') +
+    '</div></section>';
+}
+
+function ideaEvidence(idea, params, en) {
+  const evidence = idea.evidence;
+  const video = idea.video;
+  const note = evidence
+    ? '<strong>' + (en ? "Review cue" : "评价线索") + '</strong> <span data-source-text>' + esc(evidence.text) +
+      '</span><small data-source-text>' + esc(evidence.source) + '</small>'
+    : '';
+  const link = video ? '<a href="' + esc(href("detail", {...params, kind:"videos", id:video.id})) + '">' +
+    (en ? 'Related title' : '同题视频标题') + ' · ' + esc(video.last_seen) + ' · <span data-source-text>' + esc(video.name) + '</span> ↗</a>' : '';
+  return '<div class="idea-evidence">' + note + link + '<small>' +
+    (evidence || video ? (en ? 'Verify the answer on camera.' : '线索供选题，结果待实拍核验。')
+      : (en ? 'Scene proposal · verify on camera' : '场景提案 · 待实拍核验')) + '</small></div>';
+}
+
+function shootingBrief(idea, en) {
+  const fields = [["拍给谁看", "viewer"], [idea.selected.includes("faceless") ? "开场字幕" : "开场口播", "hook"], ["第一镜", "first"], ["接着拍", "action"], ["收尾画面", "reveal"]];
+  const conditions = idea.selected.map(k => localMessage(conditionLabels[k])).join(" · ");
+  return [(en ? "Product" : "主角") + " · " + idea.subject, (en ? "Topic" : "选题") + " · " + idea.title, conditions,
+    ...fields.map(([label,key]) => localMessage(label) + " · " + idea[key]),
+    en ? "Verify on camera before making claims." : "待实拍验证，不预设结果。"].filter(Boolean).join("\n");
+}
+
+function shotHref(idea, params) {
+  return href("agent", {source:params.source, market:params.market, date:params.date, days:params.days,
+    skill:"video_script", product_id:idea.product.id, shot:shootingBrief(idea, localeTag()==="en-US")});
+}
+
 function inspirationBoard(data) {
   const t = localMessage;
   const subject = data.subject;
@@ -1405,14 +1460,16 @@ function inspirationBoard(data) {
       ? '<a class="idea-product" href="' + detailHref(idea.product) + '">' + thumb(idea.product) + '<span data-source-text>' + esc(idea.subject) + '</span></a>'
       : '<span class="idea-product" data-source-text>' + esc(idea.subject) + '</span>';
     const draft = shootableDraft(idea);
-    const adapt = idea.topic ? '<details class="idea-adapt"' + (draft.selected.length ? ' open' : '') + '><summary>' +
-      esc(t("按我的条件改拍")) + '</summary>' + filmingConditions(draft) + '</details>' : '';
+    const adapt = '<details class="idea-adapt"' + (draft.selected.length ? ' open' : '') + '><summary>' +
+      esc(t("按我的条件改拍")) + '</summary>' + filmingConditions(draft) + '</details>';
     return '<article class="panel idea-card" data-idea-index="' + index + '">' + product + '<h3>' + esc(idea.title) +
       '</h3><p class="idea-viewer">' + esc(t("拍给谁看")) + ' · ' + esc(idea.viewer) + '</p>' +
-      '<blockquote>' + opening(draft) + '</blockquote>' +
+      ideaEvidence(idea, windowParams, en) + '<blockquote>' + opening(draft) + '</blockquote>' +
       renderReferences(idea.references, localeTag() === "en-US", esc) + adapt +
       '<ol class="idea-shots" aria-live="polite">' + shotList(draft) +
-      '</ol><button type="button" class="btn" data-copy-idea="' + index + '">' + esc(t("复制拍摄稿")) + '</button></article>';
+      '</ol><div class="idea-actions"><button type="button" class="btn" data-copy-idea="' + index + '">' + esc(t("复制拍摄稿")) + '</button>' +
+      (idea.product ? '<a class="btn" data-shot-script href="' + esc(shotHref(draft, windowParams)) + '">' +
+        (en ? 'Draft a script' : '带到脚本助手') + '</a>' : '') + '</div></article>';
   }).join("");
   const options = data.products.map(p => '<option value="' + esc(p.name) + '"></option>').join("");
   return '<form class="panel idea-search" id="idea-search"><label for="idea-subject">' +
@@ -1422,27 +1479,29 @@ function inspirationBoard(data) {
     (data.products.length ? '<nav class="reference-topics" aria-label="' + esc(t("本期商品")) + '"><strong>' + esc(t("本期商品")) + '</strong>' +
     data.products.slice(0, 6).map(({name,id}) => '<a class="btn" data-source-text href="' + esc(href("inspiration", {...windowParams, product_id:id})) + '">' + esc(name) + '</a>').join("") + '</nav>' : '') +
     (data.product ? '<a class="btn primary" data-create-content href="'+esc(href("creative", {...windowParams,tool:"content",product_id:data.product.id}))+'">'+(en ? "Create product assets" : "制作商品素材")+'</a>' : '') +
-    productVideoPanel(data, windowParams) +
+    '<section><div class="idea-heading"><h2>' + esc(en && data.cards.length !== 3 ? "Ways to film it" : t(subject ? "这个商品可以这样拍" : "本期商品可以这样拍")) + '</h2>' +
+    (subject ? '<a class="text-link" href="' + esc(href("inspiration", windowParams)) + '">' + esc(t("看本期选题")) + '</a>' : '') +
+    '</div>' + (!subject && !data.products.length ? '<p class="idea-empty">' + esc(t("本期没有商品记录。输入你想拍的商品，就可以查找原片和选题。")) + '</p>' : '') +
+    '<div class="idea-grid">' + cards + '</div>' +
+    '</section>' +
+    productVideoPanel(data, windowParams) + inspirationComparison(data, windowParams, en) +
     (subject || (data.source === "demo" && data.products.length) ? '<section class="panel daily-shelf" data-daily><div class="idea-heading"><h2>' +
       esc(t("今日视频参考")) + '</h2><small data-daily-status role="status">' +
       (data.source === "demo" ? esc(t("正在查找相关原片…")) : (en ? 'Search term sent to Dailymotion and, when needed, MyMemory' :
         '搜索词将发给 Dailymotion，需翻译时也会发给 MyMemory') + ' · ' + esc(subject)) + '</small></div>' +
       (data.source === "demo" ? '' : '<button type="button" class="btn" data-public-video-search>' +
         (en ? 'Search public videos with this term' : '用这个词搜索公开视频') + '</button>') + '<div data-daily-list></div></section>' : '') +
-    '<section><div class="idea-heading"><h2>' + esc(t(subject ? "这个商品可以这样拍" : "本期商品可以这样拍")) + '</h2>' +
-    (subject ? '<a class="text-link" href="' + esc(href("inspiration", windowParams)) + '">' + esc(t("看本期选题")) + '</a>' : '') +
-    '</div>' + (!subject && !data.products.length ? '<p class="idea-empty">' + esc(t("本期没有商品记录。输入你想拍的商品，就可以查找原片和选题。")) + '</p>' : '') +
-    '<div class="idea-grid">' + cards + '</div>' +
-    '</section><a class="text-link idea-research" href="' + esc(href("trends", {...windowParams, group:"script"})) + '">' +
+    '<a class="text-link idea-research" href="' + esc(href("trends", {...windowParams, group:"script"})) + '">' +
     esc(t("查看脚本排行与代表视频")) + icon("arrow",14) + '</a>';
 }
 
 async function copyIdea(button, idea) {
-  const fields = [["拍给谁看", "viewer"], [idea.selected.includes("faceless") ? "开场字幕" : "开场口播", "hook"], ["第一镜", "first"], ["接着拍", "action"], ["收尾画面", "reveal"]];
-  const conditions = idea.selected.map(k => localMessage(conditionLabels[k])).join(" · ");
   const source = idea.references?.[0];
-  const draft = [idea.title, idea.subject, conditions, ...fields.map(([label,key]) => localMessage(label) + " · " + idea[key]),
-    source && (localeTag() === "en-US" ? "Reference video" : "参考原片") + " · " + source.author + " · " + source.url].filter(Boolean).join("\n");
+  const en = localeTag() === "en-US";
+  const draft = [shootingBrief(idea, en),
+    idea.evidence && (en ? "Review cue" : "评价线索") + " · " + idea.evidence.source,
+    idea.video && (en ? "Related title" : "同题视频标题") + " · " + idea.video.name,
+    source && (en ? "Reference video" : "参考原片") + " · " + source.author + " · " + source.url].filter(Boolean).join("\n");
   try {
     await navigator.clipboard.writeText(draft);
     toast(localMessage("拍摄稿已复制"));
@@ -1958,12 +2017,14 @@ $("#app").addEventListener("change", (e) => {
   if (t.hasAttribute("data-idea-condition")) {
     const card = t.closest("[data-idea-index]");
     const idea = cachedPage.cards[Number(card.dataset.ideaIndex)];
-    const key = JSON.stringify([idea.topic, idea.subject]);
+    const key = filmingKey(idea);
     const selected = Array.from(card.querySelectorAll("[data-idea-condition]:checked"), el => el.dataset.ideaCondition);
     history.replaceState({...history.state, filming: {...history.state?.filming, [key]: selected}}, "");
     const draft = shootableDraft(idea);
     card.querySelector("blockquote").innerHTML = opening(draft);
     card.querySelector(".idea-shots").innerHTML = shotList(draft);
+    const script = card.querySelector("[data-shot-script]");
+    if (script) script.href = shotHref(draft, cachedPage);
     card.querySelector("textarea")?.remove();
     return;
   }

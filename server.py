@@ -589,6 +589,7 @@ class Handler(BaseHTTPRequestHandler):
                                                                    data["start_date"],data["date"])
             if path=="/api/detail" and data["item"]["kind"]=="products":
                 data["decision_evidence"]=research_decisions.evidence(db,data,data["item"]["id"],data["related"])
+                data["opportunity_context"]=research_decisions.opportunity_context(db,data["decision_evidence"],data["item"])
                 data["market_reconciliation"]=source_reconciliation.summary(db,data)
                 data["reference_options"]=research_decisions.references(db,data,data["item"]["id"])
             if path=="/api/overview" and (preview:=data.get("live_preview",{}).get("room")):

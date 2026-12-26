@@ -219,6 +219,52 @@
 .ct-compare figure{margin:0;overflow:auto;max-height:55vh}
 .ct-compare :is(img,video){width:100%;height:40vh;object-fit:contain;background:#f6f8f7;cursor:zoom-in}
 .ct-compare img.zoom{width:auto;max-width:none;height:auto;cursor:zoom-out}
+.ct-layouts{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;margin:12px 0}
+.ct-layouts button{display:grid;gap:6px;justify-items:center;align-content:space-between;cursor:pointer;font:inherit;font-size:12px;border:1px solid #c7d4cf;color:#193e2f;border-radius:8px;background:#fff;padding:6px}
+.ct-layouts button[aria-pressed=true]{border-color:#006743;box-shadow:inset 0 0 0 1px #006743;background:#eef9f4;font-weight:650}
+.ct-layouts canvas{max-width:100%;max-height:200px}
+.ct-modal summary{cursor:pointer;font-weight:600;padding-block:10px}
+@media(min-width:941px){.ct-stage{position:sticky;top:0}}
+.ct [data-preflight]{font-size:13px;padding:12px;background:#f2f6f3;line-height:1.6;overflow-wrap:anywhere}
+.ct [data-preflight] ul{margin:6px 0 0;padding-left:1.3em}
+.ct-proof-pair{display:flex;align-items:center;gap:12px;margin:8px 0}
+.ct-proof-pair img{width:min(46%,160px);height:160px;object-fit:contain}
+.ct-proof-pair img+img{height:auto;aspect-ratio:1;object-fit:cover}
 .ct-stage{display:grid;place-items:center;min-height:250px;background:#f2f6f3;border-radius:8px;margin-top:16px}
 .ct-stage canvas{max-width:100%;max-height:68vh;touch-action:none;cursor:crosshair}
 @media(max-width:940px){.ct-layout,.ct-task{grid-template-columns:minmax(0,1fr)}.ct .tf-panel,.ct-modal{padding:15px}.ct-assets{max-height:480px}.ct .tf-fields{grid-template-columns:1fr}}
+
+/* Final-render cover and caption review */
+.rm [data-form=delivery]{grid-template-columns:minmax(0,1fr)}
+.rm .rm-script{display:block;margin-top:14px;line-height:1.6;color:#506353;overflow-wrap:anywhere}
+.rm [data-form=delivery] [aria-invalid=true]{border-color:#a8482c}
+.rm [data-form=delivery] [role=alert]:not(:empty){margin-top:8px}
+.rm-cover{padding:16px;border:1px solid var(--line,#d7dae0);border-radius:10px;background:#f6f8f4;container-type:inline-size}
+.rm-cover-head,.tf-form .rm-cover label{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.rm-cover-head{margin-bottom:12px}
+.rm-cover-head div{display:flex;padding:3px;border:1px solid #d4ded4;border-radius:8px}
+.rm-cover button{cursor:pointer;border:none;border-radius:6px;font:inherit;font-size:12px;background:transparent;color:#405845;padding:7px 11px}
+.rm-cover button:hover{background:#e4eddf}
+.rm-cover button[aria-pressed=true]{color:white;background:#234b36}
+.rm-cover-body{display:grid;grid-template-columns:minmax(130px,1fr) minmax(0,2fr);align-items:center;gap:18px;max-width:730px;margin:auto}
+.rm-cover-stage{display:grid;place-items:center;background:#17201b;border-radius:8px;height:330px;overflow:hidden}
+.rm-cover-stage canvas{height:330px;max-width:100%;aspect-ratio:9/16;object-fit:contain}
+.rm-cover-stage canvas.square{width:min(100%,330px);aspect-ratio:1;height:auto;object-fit:cover}
+.rm-cover-options{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;justify-items:center}
+.rm-cover-options button{width:100%;padding:4px 4px 7px;border:1px solid #d7e1d7;background:white;font-variant-numeric:tabular-nums}
+.rm-cover-options canvas{display:block;width:100%;aspect-ratio:9/16;object-fit:contain;background:#17201b;margin-bottom:6px;border-radius:4px}
+.rm-cover label{margin:14px 0 4px}
+.rm-cover-scrub{display:grid;grid-template-columns:40px minmax(0,1fr) 40px;align-items:center;gap:9px;margin-bottom:6px}
+.rm-cover-scrub button{font-size:24px;line-height:1;border:1px solid #d7e1d7;width:40px;height:40px}
+.rm-cover-scrub button:disabled{opacity:.45;cursor:default}
+.rm-cover b{font-variant-numeric:tabular-nums}
+.rm-cover input[type=range]{width:100%;accent-color:#234b36;padding:0;height:32px;margin:0;cursor:ew-resize}
+.rm-cover small{display:block;font-size:12px;line-height:1.6;color:#52665b}
+@container(max-width:470px){
+  .rm-cover-body{grid-template-columns:minmax(0,1fr);gap:12px}
+  .rm-cover-stage,.rm-cover-stage canvas{height:244px}
+  .rm-cover-stage canvas.square{width:244px}
+  .rm-cover-head h3{font-size:15px}
+  .rm-cover-head button{padding:7px}
+}
+.rm-cover-options strong{display:block;font-size:13px;line-height:1.6}

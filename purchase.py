@@ -4,7 +4,7 @@ import re
 
 from insights import review_samples, sentiment
 import privacy
-from remake.quality import check_length
+from remake.quality import check_length, consistent, script_timeline
 
 
 @dataclass(frozen=True)
@@ -47,10 +47,31 @@ CHECKS = {
         Check("room for a usual drink", "Will your morning coffee fit?", "Measure your usual pour with water.",
               "Watch the rim and what remains.", "How much room do you leave?", "rim width or headroom",
               "the usual fill level, measuring jug and continuous pour into the actual cup. Verify rated capacity separately")),
+    "finish": (
+        Check("防水等级和适用条件", "小雨和大雨，能一样算吗？", "先对款号，看材质说明写的是防泼水还是防水。",
+              "再看接缝处有没有说明。", "没注明，先问清楚。", "面料和接缝的要求不同",
+              "同款面料、防水等级及接缝说明，不以水珠照片证明整件防水"),
+        Check("water resistance", "Drizzle or downpour?", "Check the model and read the exact water resistance rating.",
+              "Does it cover the seams too?", "If unclear, ask first.", "different seam and fabric ratings",
+              "model-specific fabric and seam ratings. A droplet photo cannot verify the whole item")),
+    "warmth": (
+        Check("保温条件", "早上装的水，午休还热吗？", "先找同款温度记录，核对起始水温和水量。",
+              "再对照室温和放置时间。", "条件不同，别直接比。", "装水量和环境温度不同",
+              "同款且可查的起始水温、环境温度、装水量和测温时间，缺资料不展示结果"),
+        Check("heat retention", "Still warm by lunch?", "Find a test for this model. Check starting temperature and fill level.",
+              "Compare room temperature and elapsed time.", "Match conditions before comparing.", "differences in room temperature or fill",
+              "verified temperatures, fill, ambient conditions and timing. Do not infer performance without a record")),
     "wash": (
+        Check("机洗限制", "能机洗吗？先找洗标。", "对上同款货号，找洗标上的水洗说明。",
+              "手洗和机洗，别看混了。", "没写清，先问再洗。", "配件和主体的洗护要求不同",
+              "同款货号、洗标全貌及说明书的机洗限制。缺洗标时先向商家索取同款洗标，不下水演示"),
+        Check("machine washing", "Machine wash or hand wash?", "Match the model to its care label.",
+              "Look for any hand-wash restriction.", "No label? Ask before washing.", "different care needs for the parts",
+              "the model code, whole care label and machine-washing instructions. Request a photo of the label if missing. Do not demonstrate washing")),
+    "dishwasher": (
         Check("洗碗机适用范围", "这只杯子能进洗碗机吗？", "先找杯底标记，再对说明书。",
               "杯盖和杯身，分开看。", "没写清，先问再洗。", "配件的清洁要求",
-              "同款杯底标识和说明书的洗碗机适用条件，缺说明不演示机洗"),
+              "同款杯底标识和说明书的洗碗机适用条件，缺说明不演示清洗"),
         Check("dishwasher instructions", "Can this cup go in the dishwasher?", "Match the base mark to the care guide.",
               "Check each part separately.", "If unclear, ask before washing.", "accessory care",
               "the base marking and dishwasher instructions for this model. Do not demonstrate washing without confirmation")),
@@ -164,10 +185,13 @@ TOPICS = {
     "resistance": r"阻力|resistance",
     "week": r"周计划|一周安排|whole week|weekly layout",
     "volume": r"多少(?:毫升|水|咖啡)|饮用量|能装多少|咖啡装|\b(?:hold my usual|how much (?:water|coffee|tea|can it hold)|how many (?:ml|ounces)|capacity)\b",
-    "wash": r"洗碗机|机洗|dishwasher",
+    "dishwasher": r"洗碗机|\bdishwasher\b",
+    "finish": r"防水|防泼水|\bwater[ -]?(?:proof|resistant|resistance)\b",
+    "warmth": r"保温(?!杯|瓶|壶|袋|箱)|保冷|heat retention|stay (?:hot|warm)",
+    "wash": r"机洗|洗衣机|洗标|水洗|手洗|\b(?:machine[- ]wash(?:able|ing|ed)?|washing machine|hand[- ]wash(?:ing)?)\b",
     "heat": r"烫手|隔热|[杯瓶]身温度|hot to (?:hold|touch)|too hot",
-    "stain": r"茶[垢渍]|留[印渍]|stains?",
-    "leak": r"漏水|漏液|防漏|\bleak(?:s|ing|proof)?\b",
+    "stain": r"茶[垢渍]|留[印渍]|\bstain(?:s|ing|ed)?\b",
+    "leak": r"密封|漏水|漏液|防漏|first drip|lid seal|\bleak(?:s|ing|proof)?\b",
     "battery": r"续航|电量|\bbattery\b",
     "case": r"手机壳|带壳|phone case|case on",
     "identity": r"像我自己|显得专业|不想太高调|个人风格|有辨识度|personal style|look professional",
@@ -175,18 +199,33 @@ TOPICS = {
     "gift": r"礼物|送礼|送给|纪念|乔迁|\bgift\b|housewarming",
     "style": r"搭配|配色|穿搭|喜欢.{0,8}(?:颜色|款式)|outfit|pair with|love this colou?r",
     "repeat": r"复购|回购|又买|再买|补货|buy again|bought .*again|restock",
-    "hands": r"单手|一只手|腾不出手|one.hand|one hand free",
+    "hands": r"单手|一只手|一手拿|腾不出手|取卡|门卡|闸机|刷卡|\b(?:one[ -]hand(?:ed)?|transit pass|train pass|fare card|metro card|turnstile)\b",
     "capacity": r"大容量.{0,8}包|包.{0,8}容量|装得下|装不下|large.capacity bag",
     "offline": r"断网|离线|没网|offline|without (?:wi-?fi|internet)",
     "size": r"尺[码寸]|测量|量了|量过|量哪|大小|多大|合身|合不合适|袖长|腰围|\b(?:fit|fits|size|sizing|measurements?)\b",
     "delivery": r"送达|送到|到货|发货|收到|收不到|快递|物流|自提|送不[到达]|\b(?:delivery|deliver|arriv\w*|dispatch|pickup)\b",
     "return": r"退换|退货|退款|能退|\b(?:returns?|refunds?)\b",
     "price": r"多少钱|价格|价钱|报价|费用|运费|太贵|预算|\b(?:how much|price|cost|expensive|budget|shipping fee)\b",
-    "use": r"效果|实测|性能|使用|怎么用|功能|防水|承重|耐用|\b(?:durability|performance|work[s]?)\b",
+    "use": r"效果|实测|性能|使用|怎么用|功能|承重|耐用|\b(?:durability|performance|work[s]?)\b",
 }
 
 
+def subject_text(text):
+    # Audience descriptions and CTAs are instructions, not product claims.
+    pitch = re.findall(r"^(?:选题|开场口播|开场字幕|Topic|Angle|Title|Opening line|Opening caption)\s*·\s*(.+)$", text, re.M | re.I)
+    if pitch:
+        return " ".join(pitch)
+    return re.sub(r"(?:渠道|受众|目标|平台|\bchannel|\baudience|\bgoal)\s*[:：][^。./\n]*[。./]?", "", text, flags=re.I).strip()
+
+
 def topic(text):
+    # The question following a product description takes priority over its attributes.
+    clauses = re.split(r"[,，。!！;；\n]", text)
+    for clause in reversed(clauses) if len(clauses) > 1 else ():
+        if QUESTION.search(clause):
+            key = topic(clause)
+            if key != "detail":
+                return key
     matches = [(m.start(), key) for key, pattern in TOPICS.items() if (m := re.search(pattern, text, re.I))]
     # A named demonstration is more precise than a generic "how much" or "use".
     return min(matches, key=lambda x: (x[1] in {"use","price","style","size"}, x[0]))[1] if matches else "detail"
@@ -194,10 +233,10 @@ def topic(text):
 
 DESIRE = re.compile(r"喜欢|想要|想和|想送|想搭|希望|为了|想单手|想给|很爱|想再|想显得|想穿|想看起来|\b(?:i love|i want|i wish|i like|looking for)\b", re.I)
 REPEAT = re.compile(r"又买了|回购了|复购了|再次下单|bought .*again|ordered .*again", re.I)
-QUESTION = re.compile(r"[?？]|多少|怎么|能否|是否|吗|\b(?:how much|where can|can i)\b", re.I)
+QUESTION = re.compile(r"[?？]|多少|怎么|能否|是否|吗|\b(?:how (?:much|many|do|can)|where can|can (?:i|this|it|you)|is (?:it|this)|does (?:it|this))\b", re.I)
 WORRY = re.compile(r"担心|害怕|(?<!哪)怕|顾虑|太贵|超预算|\b(?:worried|afraid|concerned|too expensive)\b", re.I)
-STOP = re.compile(r"别发|别联系|不要再联系|不想合作|拒绝合作|别再联系|不要联系|请勿打扰|stop (?:messaging|sending)|do not contact|no more messages", re.I)
-REFUSAL = re.compile(r"不(?:想|准备|打算|会|愿意)(?:再)?买|不要买|不买了|拒绝购买|暂时不买|\b(?:not interested|stop (?:messaging|sending)|(?:don['’]t|do not|never|did not) want to buy|never (?:buying|again)|won['’]t buy)\b", re.I)
+STOP = re.compile(r"别发|别联系|不要再联系|不想合作|拒绝合作|别再联系|不要联系|请勿打扰|别骚扰|取消订阅|\b(?:unsubscribe|stop (?:contacting|messaging|sending)|(?:don['’]t|do not|never) (?:contact|message|send|text)|no more messages)\b", re.I)
+REFUSAL = re.compile(r"不(?:想|准备|打算|会|愿意)(?:再)?(?:买|购买|下单)|不要买|不买了|拒绝购买|暂时不买|\b(?:not interested|stop (?:messaging|sending)|(?:don['’]t|do not|never|did not) want to buy|never (?:buying|again)|won['’]t buy)\b", re.I)
 SWITCH = re.compile(r"改成了|改买了|换成了|选了别|选了(?:门店)?自提|放弃了|取消了|\b(?:switched to|chose .*instead|cancelled|canceled)\b", re.I)
 BOUGHT = re.compile(r"(?<![没未不])(?:下单了|买了|付款了)|已(?:经)?(?:下单|买|付款)|\b(?:i bought|i ordered|i paid|placed an order)\b", re.I)
 NOT_BOUGHT = re.compile(r"没(?:有)?(?:买|下单|付款)|未(?:买|下单|付款)|\b(?:did not|didn['’]t) (?:buy|order|pay)\b", re.I)
@@ -259,9 +298,12 @@ def observe(source, text):
                 choice = "repeat"
             elif BOUGHT.search(clause):
                 choice = "bought"
-    intent = not choice and bool(INTENT.search(re.sub(r"没想买|不想买|没打算买", "", text)))
+    # Quoted or negated requests and "if" clauses are not buying signals.
+    positive = re.sub(r"(?:并不|不是|不|没(?:有)?|无意)(?:太|再|很|打算|准备)?(?:想买|准备下单|求链接|求购买|想要|喜欢|希望|想)|"
+                      r"\b(?:don['’]t|do not|didn['’]t|did not|never|not)\s+(?:really\s+)?(?:want|like|love|wish|looking for)\b", "", text, flags=re.I)
+    intent = not choice and bool(INTENT.search(positive))
     unnegated = re.sub(r"(?:不再|没有|不|没|无)(?:担心|怕|顾虑)|(?:not|never) (?:worried|afraid|concerned|too expensive)", "", text, flags=re.I)
-    desire = choice != "refusal" and bool(DESIRE.search(re.sub(r"不喜欢|不想|不希望|不为了|不愿意|没想", "", text)))
+    desire = choice != "refusal" and bool(DESIRE.search(positive))
     concern = WORRY.search(unnegated)
     # A stated constraint can follow the occasion ("a gift, but worried about delivery").
     focus = topic(unnegated[concern.start():]) if concern else "detail"
@@ -314,12 +356,23 @@ def report(items, raw_count, pasted, t):
     return "\n".join(lines)
 
 
+DRINKWARE = re.compile(r"杯|水瓶|水壶|\b(?:mug|cup|bottle|flask|tumbler)s?\b", re.I)
+BAG = re.compile(r"背包|单肩包|双肩包|托特包|帆布包|挎包|提包|书包|通勤包|腰包|旅行包|手袋|包包|^包$|\b(?:bag|backpack|rucksack|tote|handbag|satchel)s?\b", re.I)
+FABRIC = re.compile(r"衫|衣|服|裙|裤|袜|巾|布|垫|鞋|帽|巾|毯|被|枕|床品|玩偶|\b(?:shirts?|coats?|dress|clothes|pants|shoes?|towels?|socks?|jeans|hoodie|jacket|bedding|blanket|mat|pillow)\b", re.I)
+
+
 def check_for(key, name, t):
-    if key == "capacity" and re.search(r"杯|瓶|\b(?:mug|cup|bottle|flask)\b", name, re.I):
+    if key == "detail" and DRINKWARE.search(name):
         key = "volume"
+    elif key == "detail" and BAG.search(name):
+        key = "capacity"
+    elif key == "capacity" and DRINKWARE.search(name):
+        key = "volume"
+    elif key == "volume" and BAG.search(name):
+        key = "capacity"
     check = t(*CHECKS[key])
     # A scene is a suggested demonstration, never a claim that it happened.
-    if key == "hands" and re.search(r"包|\bbag\b", name, re.I):
+    if key == "hands" and BAG.search(name):
         return replace(check, question=t("到闸机了，卡好拿吗？", "At the gate. Where’s your pass?"),
                        action=t("一手提早餐，另一手从包里找门卡。", "Hold breakfast in one hand. Find the pass with the other."),
                        compare=t("换个口袋，再走一次。", "Switch pockets and repeat."),
@@ -341,17 +394,51 @@ def candidates(items):
 
 
 def select_check(items, t, name=""):
-    chosen = next(iter(candidates(items)), None)
+    choices = candidates(items)
+    for item in choices:
+        check = check_for(item.topic, name, t)
+        if not name or not mismatched(check, name, "", item.text):
+            return item, check
+    chosen = choices[0] if choices else None
     return chosen, check_for(chosen.topic if chosen else "detail", name, t)
 
 
-def mismatched(check, name, category):
+def mismatched(check, name, category, source=""):
+    # Require the main product to match, but allow a second object as a prop.
+    product = re.match(r"(?:请问|这个|这款|这件|这只|这台|这|the |this )*(.{1,30}?)(?:可以|能|可不可以|能不能|多少|的|适合|支持|\s+(?:is|can|does|cost))", source, re.I)
+    if product and not (DRINKWARE.search(source) and BAG.search(source)):
+        named = product[1]
+        if ((BAG.search(named) and not BAG.search(name)) or
+                (DRINKWARE.search(named) and not DRINKWARE.search(name))):
+            return True
+    specialized = {
+        "pump": r"泵|精华|乳液|洗发|护发|洗手液|洁面|pump|serum|lotion|shampoo|cleanser",
+        "swatch": r"口红|唇|粉底|眼影|腮红|指甲|彩妆|lip|makeup|foundation|swatch|blush|polish",
+        "resistance": r"弹力带|阻力带|拉力带|resistance|exercise band",
+        "week": r"手[账帐]|计划|日程|日历|本子|planner|journal|calendar",
+        "taste": r"饮料|食品|零食|糖果|咖啡|茶叶|饼干|巧克力|果汁|food|drink|snack|chocolate|juice|coffee|tea\b",
+    }
+    for key, pattern in specialized.items():
+        if check in CHECKS[key]:
+            return not re.search(pattern, name + " " + (category or ""), re.I)
     # The case demonstration assumes a stand. A case alone does not imply one.
     if check in CHECKS["case"] and not re.search(r"支架|托架|手机座|stand|holder|dock|mount", name, re.I):
         return True
-    return check in CHECKS["offline"] and bool(re.search(
-        r"美妆个护|食品饮料|护肤|精华液|口红|咖啡|衬衫|陶瓷杯|马克杯|\b(?:serum|cosmetics|coffee|shirt|lipstick|mug|ceramic cup)\b",
-        name + " " + (category or ""), re.I))
+    if any(check in CHECKS[k] for k in ("dishwasher", "heat", "stain", "leak", "volume", "warmth")):
+        return not DRINKWARE.search(name)
+    if check in CHECKS["wash"]:
+        return not (BAG.search(name) or FABRIC.search(name))
+    if check in CHECKS["capacity"]:
+        return not BAG.search(name)
+    if check in CHECKS["battery"] or check in CHECKS["offline"]:
+        if re.search(r"智能|带电|电子|电动|充电|smart|powered|electronic", name, re.I):
+            return False
+        if DRINKWARE.search(name) or BAG.search(name) or FABRIC.search(name):
+            return True
+        return bool(re.search(
+            r"美妆个护|食品饮料|护肤|精华液|口红|咖啡|衬衫|陶瓷杯|马克杯|\b(?:serum|cosmetics|coffee|shirt|lipstick|mug|ceramic cup)\b",
+            name + " " + (category or ""), re.I))
+    return False
 
 
 def shot_hint(reviews, product, snapshot, scope, english, name, category):
@@ -359,7 +446,7 @@ def shot_hint(reviews, product, snapshot, scope, english, name, category):
         return en if english else zh
     items = observations(review_rows(reviews, product, snapshot, scope, t))
     item, check = select_check(items, t, name)
-    if not item or mismatched(check, name, category):
+    if not item or mismatched(check, name, category, item.text):
         return ""
     return t(f"评价线索 · {item.source}。建议拍{check.proof}。只把评价当选题，生成图不能代替实测。",
              f"Review cue · {item.source}. Film {check.proof}. Use reviews for ideas only. Generated images cannot verify performance.")
@@ -400,6 +487,15 @@ def gallery(check, name, t):
                    ("Measure with the case", "Find the thickest part of the bottom edge.", "Show the case in profile"),
                    ("Check the slot", "If the edge catches, try a wider slot.", "Show the slot and both points of contact"),
                    ("Does it wobble?", "Try your phone and tap the screen.", "Include the phone and base")))
+    elif check in CHECKS["wash"]:
+        pages = t((("这款能机洗吗？", "先把洗标找全。", "实物与标签同框，预留上方标题区"),
+                   ("先对货号", "同系列也要核对款式。", "并排展示吊牌与实物货号，遮住订单信息"),
+                   ("手洗还是机洗？", "同时看温度和程序限制。", "正对洗标拍全所有符号，禁用生成文字替换原标"),
+                   ("没标清怎么办？", "索取同款洗标，问清再洗。", "实物平铺，配商家已确认的洗护说明，未核实不下水")),
+                  (("Machine washable?", "Start with the whole care label.", "Keep the product and tag together"),
+                   ("Match the code", "Check the exact variant.", "Show both labels without order details"),
+                   ("Hand or machine?", "Check cycle and temperature limits.", "Photograph the real label. Never reconstruct the symbols"),
+                   ("Missing a label?", "Request a photo before washing.", "Lay out the product with verified instructions. Skip any wash demo")))
     else:
         pages = zip((check.question, check.action, check.compare, check.next_step),
                     ("",) * 4, t(("白底主图，三分之四机位保留型号", check.proof, "场景图，固定机位呈现同条件下的对照", "比例图，保留同款实物与适用条件"),
@@ -410,8 +506,121 @@ def gallery(check, name, t):
                                   for i, (title, sub, shot) in enumerate(pages, 1))])
 
 
-def draft(check, t, *, name="", community=False, seconds=15):
+@dataclass(frozen=True)
+class Publication:
+    channel: str
+    audience: str
+    goal: str
+
+    @classmethod
+    def parse(cls, text):
+        def match(field, options):
+            value = re.search(rf"(?:{field})\s*[:：]\s*([^。./\n]+)", text, re.I)
+            words = value[1] if value else text
+            return next((key for key, pattern in options if re.search(pattern, words, re.I)), "")
+        channel = match(r"渠道|平台|\bchannel", (("live", r"直播|\blive(?:stream)?\b"),
+                         ("note", r"小红书|种草笔记|xiaohongshu|rednote"),
+                         ("short", r"短视频|short video|抖音|tiktok|douyin|reels|\bshorts\b")))
+        audience = match(r"受众|\baudience", (("parent", r"宝妈|宝爸|带娃|家长|\b(?:moms?|mums?|dads?|parents?)\b"),
+                          ("commute", r"通勤|地铁|上班族|\b(?:commut\w*|subway|office workers?)\b"),
+                          ("student", r"学生|校园|上课|\bstudents?\b")))
+        goal = match(r"目标|\bgoal", (("save", r"收藏|\b(?:saves?|bookmark)\b"),
+                      ("click", r"商品点击|点进商品|商品详情|点击商品|product (?:page|clicks?)"),
+                      ("engage", r"评论互动|评论区|引导评论|^评论$|comments?|engagement")))
+        return cls(channel, audience, goal)
+
+    def close(self, t, default):
+        if self.goal == "save":
+            return t("收藏起来，下次照着试。", "Save this for your next try.")
+        if self.goal == "click":
+            return t("点开商品页，先对款号。", "Open the listing and match the model.")
+        if self.goal == "engage":
+            return t("评论里说说，你会怎么选？", "Which would you pick? Tell me below.")
+        return default
+
+
+def social_post(check, name, style, card, t):
+    """Write for the viewer. Production directions stay in the evidence note."""
+    live = style.channel == "live"
+    note = style.channel == "note"
+    if card:
+        lead = {
+            "parent": t("带娃出门前，", "Heading out with the kids? "),
+            "commute": t("早高峰赶地铁，", "On the morning commute, "),
+            "student": t("赶早课时，", "Running to class? "),
+        }.get(style.audience, t("出门时，", "On your way out, "))
+        if re.search(r"[\u3400-\u9fff]", name):
+            name = t(name, "backpack" if "背包" in name else "bag")
+        parent = style.audience == "parent"
+        first = t("一只手扶着童车，" if parent else "一只手拎着早餐，",
+                  "With one hand on the stroller, " if parent else ("With breakfast in one hand, " if style.audience == "student" else "with breakfast in one hand, "))
+        title = t(f"{name}里的门卡，单手够得着吗？", f"Can you reach the pass in your {name} with one hand?")
+        if live:
+            return lead + t(f"{first}另一只手怎么拿门卡？帮我选一下，{name}先试哪个位置？"
+                            "咱们从打开包那一步看起。摸到卡以后，再看能不能单手拿出来。",
+                            f"{first}how do you get your pass out? Pick a spot in this {name} for me to try first. "
+                            "Watch from the moment I open the bag. Can I pull the card out without switching hands? ") + style.close(
+                                t, t("想看换哪边？", "Which side should I try next?"))
+        intro = lead + first + t("另一只手还要刷卡。", "you still need to tap your pass. ")
+        if note:
+            return title + "\n\n" + intro + t(
+                "挑包时，带上平时那张卡。\n① 照常背好包，先试最常放的位置。\n② 别急着换手，看看卡在哪一步。打开包，还是抽出卡？\n③ 换个能放卡的位置，再试一遍。\n",
+                "Take your own pass when trying a bag.\n1. Wear the bag as usual and start with your regular spot.\n"
+                "2. Notice when you need your other hand. Opening the bag or pulling the card out?\n3. Try another spot if it fits.\n") + style.close(
+                    t, t("你习惯把门卡放哪儿？", "Where do you keep yours?"))
+        return intro + title + t("照平时背好，从开包试到抽出卡。哪一步需要换手？",
+                                " Try it from opening the bag to pulling out the card. When do you need both hands? ") + style.close(
+                                    t, t("换个位置再试一次。", "Try a different spot."))
+    question, step, contrast = check.question, check.action, check.compare
+    if check in CHECKS["case"]:
+        question = {
+            "commute": t("上班路上用厚壳，到了工位还得拆吗？", "Do you have to take the case off when you get to your desk?"),
+            "student": t("在书桌上看网课，手机带壳放得稳吗？", "Watching a class at your desk? Will the phone fit with its case on?"),
+            "parent": t("给家里人打视频，手机套着厚壳能立稳吗？", "On a family video call, will your phone sit securely in its case?"),
+        }.get(style.audience, question)
+        step = t("套好手机壳，量底边最厚的地方。", "Measure the thickest part of the bottom edge with the case on.")
+        contrast = t("再量支架托槽的内宽。底边卡在槽口，就试试宽一点的。", "Compare it with the slot width. If the edge catches, try a wider slot.")
+        trial = t("能落到底，再轻点屏幕，看看底座跟不跟着晃。", "If it seats fully, tap the screen and check the base for wobble.")
+        end = style.close(t, t("你的手机平时用厚壳还是薄壳？", "Do you use a thick or thin case?"))
+        if note:
+            return t(f"{name}｜带壳试放，先量两处\n\n{question}\n① {step}\n② {contrast}\n\n{trial}\n{end}",
+                     f"{name} | Two measurements for a case-on fit\n\n{question}\n1. {step}\n2. {contrast}\n\n{trial}\n{end}")
+        if live:
+            return t(f"{question}用厚壳的帮我选一下，先试哪只手机？咱们把{name}转到侧面，"
+                     f"看底边能不能落到托槽里。{trial}{end}",
+                     f"{question} Pick a phone for me to try on this {name}. Let’s look at the slot from the side. {trial} {end}")
+        return t(f"{question}把手机壳留着，量一下底边最厚的地方，再和{name}的托槽内宽比一比。{trial}{end}",
+                 f"{question} Leave the case on. Compare the bottom edge with the slot in this {name}. {trial} {end}")
+    if check in CHECKS["wash"] and BAG.search(name):
+        question = {
+            "commute": t("天天背去上班，包带脏了能机洗吗？", "Can you machine-wash your work bag when the straps get dirty?"),
+            "student": t("书包背了一学期，能直接机洗吗？", "A term of classes later, can this bag go in the wash?"),
+            "parent": t("带娃出门弄脏了包，能机洗吗？", "Can you machine-wash the bag after a messy day out with the kids?"),
+        }.get(style.audience, question)
+    end = style.close(t, check.next_step)
+    if style.goal and check in CHECKS["wash"]:
+        end = t("看不清洗标，先问再洗。", "No clear label? Ask before washing. ") + end
+    if live:
+        return t(f"{question}拿这款{name}给大家看。{step}{contrast}还有哪儿想看仔细点？{end}",
+                        f"Let’s look at this {name} together. {question} {step} {contrast} What should I show up close? {end}")
+    if note:
+        return t(f"{name}｜{question}\n\n① {step}\n② {contrast}\n\n{end}",
+                 f"{name} | {question}\n\n1. {step}\n2. {contrast}\n\n{end}")
+    return t(f"{question}拿{name}举个例子。{step}{contrast}{end}",
+             f"{question} Take this {name}. {step} {contrast} {end}")
+
+
+def draft(check, t, *, name="", community=False, seconds=15, brief=""):
     name = name if len(name) <= 50 and usable_copy(name) and "\n" not in name else ""
+    style = Publication.parse(brief)
+    card = bool(BAG.search(name)) and check == check_for("hands", name, t)
+    if community and (style.channel or style.audience or style.goal or card):
+        return social_post(check, name or t("这款", "this item"), style, card, t)
+    if community and check in CHECKS["wash"]:
+        return t(f"{name or '这款'}能不能机洗？翻出洗标，先核对是不是同一个货号。看清手洗还是机洗，再看水温和程序。"
+                 "找不到标签，就请商家发一张同款洗标的近照，确认后再洗。",
+                 f"Can your {name or 'item'} go in the washing machine? Match the code on the label first. "
+                 "Check for hand-wash restrictions, cycle and temperature. Missing the tag? Ask for a photo of the same model’s label before washing.")
     if community and check in CHECKS["case"]:
         return t(f"买{name or '手机支架'}前，别只看裸机厚度。手机套上壳，量一下底边最厚的地方，再跟支架托槽的内宽比一比。"
                  "如果底边卡在槽口，就换个更宽的。能落到底，再用自己的手机试试，轻点屏幕会不会晃？",
@@ -422,7 +631,7 @@ def draft(check, t, *, name="", community=False, seconds=15):
         lead = t(f"挑{name}时，", f"Considering {name}? ") if name else ""
         return lead + t("", " ").join([check.question, check.action, check.compare, check.next_step])
     boundaries = (0, 3, 9, 12, 15) if seconds == 15 else (0, 3, 12, 20, 25)
-    actions = t((f"近景展示{name or '所选款'}与{check.topic}相关的细节",
+    actions = t((f"让{name or '所选款'}和款号同框，聚焦{check.topic}",
                  f"展示{check.proof}", f"固定机位拍对照，{check.compare}", "保留实际结果和适用条件"),
                 (f"Frame {name or 'the variant'} for {check.topic}",
                  f"Show {check.proof}", f"Hold the camera still. {check.compare}", "Hold on the actual result and conditions"))
@@ -433,12 +642,37 @@ def draft(check, t, *, name="", community=False, seconds=15):
                      "沿靠背放下手机，侧拍底边与托槽的接触位置", "回到全景，保留底座和手机，示意画面不作稳定性结论"),
                     (f"Hold the phone in its case above {name or 'the stand'}", "Show the combined thickness at the bottom edge in profile",
                      "Lower the phone into the slot, keeping the contact point visible", "Pull back to include the base. An illustration cannot verify stability"))
+    elif check in CHECKS["capacity"]:
+        actions = t((f"俯拍{name or '背包'}，把日常物品逐件摆在旁边", "先放钥匙，再按平时顺序收好其他物品，保留开口和双手",
+                     "尝试取出钥匙，旁边排好为此拿出的物品", "同一组物品换旧包试，俯拍并排的取物结果"),
+                    (f"Lay everyday items beside the {name or 'bag'}", "Pack keys first. Keep both hands and the opening in frame",
+                     "Retrieve the keys. Line up what came out first", "Repeat with the old bag and compare both sets of items"))
     elif check in CHECKS["volume"]:
         actions = t((f"常用杯和{name or '目标杯'}齐平侧拍", "常温水装到日常水位，倒入量杯，平视刻度",
                      "同一份水倒进目标杯，接近杯沿即停", "量杯和目标杯同框，保留实际余量"),
                     (f"Line up a familiar cup and {name or 'the target cup'}", "Measure a usual pour of water at eye level",
                      "Pour into the new cup, stopping below the rim", "Keep both vessels and the remainder in view"))
+    elif card:
+        parent = style.audience == "parent"
+        occupied = t("扶着停稳的空童车", "hold a parked, empty stroller") if parent else t("拎着早餐", "hold breakfast")
+        actions = t((f"侧拍{name}，一手{occupied}，另一手伸向包口，不露卡面信息",
+                     "固定机位，从开包到取出门卡一镜到底。保留停顿，超时延长，不加速",
+                     "回看取卡动作，停在换手或顺利抽出卡的瞬间",
+                     "拉回全景，同时保留门卡和被占用的手，只说这次观察到的结果"),
+                    (f"Show the {name}. With one hand, {occupied}. Keep pass details hidden",
+                     "Keep both hands in one uncut take from opening the bag to retrieving the pass. Extend if needed",
+                     "Replay and freeze at the grip change or the moment the pass comes out",
+                     "Show both hands and the pass. Report only this attempt"))
     elif check in CHECKS["wash"]:
+        actions = t((f"平铺{name}，手指沿内侧找到洗标，缺标时停在货号上",
+                     "对齐货号和同款洗护说明，近拍整张洗标，避免折痕挡字",
+                     "指向手洗或机洗限制，不用生成文字替换原标",
+                     "定格清晰原标，缺失时示意索取同款洗标，不下水"),
+                    (f"Lay out the {name} and locate the care tag or model code",
+                     "Match the code to the instructions. Unfold the whole label in close-up",
+                     "Point out any washing restrictions without recreating the tag",
+                     "Hold on the label or request a photo. Do not demonstrate washing"))
+    elif check in CHECKS["dishwasher"]:
         actions = t(("杯底朝镜头，灯光避开反光", "对准型号，近拍底标和说明书里的洗碗机符号",
                      "杯盖、杯身与对应的护理说明依次同框", "留住适用条件，缺依据时停在型号上"),
                     ("Tilt the base to avoid glare", "Match the model to its care guide and zoom in on the dishwasher symbol",
@@ -453,7 +687,42 @@ def draft(check, t, *, name="", community=False, seconds=15):
                      "分屏对齐洗前、洗后的同一块杯壁", "定格实拍结果，保留试验条件"),
                     ("Lock lighting and frame the inside of the cup", "Show the tea, timer and cleaning method",
                      "Align before and after views of the same spot", "Keep the result and test conditions in view"))
-    lines = (check.question, check.action, check.compare, check.next_step)
+    question, step, contrast, end = check.question, check.action, check.compare, check.next_step
+    if card:
+        if parent:
+            question = t("扶着童车，门卡怎么拿？", "One hand on the stroller. Where’s the pass?")
+        step = t("先不换手，从打开包到拿出门卡。", "No switching hands. Open the bag and reach for the pass.")
+        contrast = t("哪一步用上了另一只手？", "Where did the other hand come in?")
+        end = t("你的卡平时放在哪儿？", "Where do you keep yours?")
+    if check in CHECKS["case"]:
+        if style.audience == "commute":
+            question = t("到了工位，还得拆手机壳吗？", "Case off at your desk?")
+        elif style.audience == "student":
+            question = t("看网课，带壳能放稳吗？", "Case on for class. Will it fit?")
+    if style.channel == "live":
+        step = t("跟我一起试。" + step, "Try this with me. " + step)
+    lines = (question, step, contrast, style.close(t, end))
+    if seconds not in (15, 25):
+        # Allocate whole seconds using the delivery reader's actual speech limits.
+        lengths = []
+        for line in lines:
+            for duration in range(1, 16):
+                try:
+                    check_length(line, duration, "口播")
+                except ValueError:
+                    continue
+                lengths.append(duration)
+                break
+        if len(lengths) != 4 or not sum(lengths) <= seconds <= 60:
+            return t(f"这四句口播至少需要 {sum(lengths)} 秒。每镜最多 15 秒，请缩短台词或拆分脚本。",
+                     f"These lines need at least {sum(lengths)} seconds. Allow up to 15 seconds per shot or split the script.")
+        if lengths[0] < 3:
+            lengths[0] += min(3 - lengths[0], seconds - sum(lengths))
+        while sum(lengths) < seconds:
+            for i in (1, 2, 3, 0) if min(lengths[1:]) == 15 else (1, 2, 3):
+                if lengths[i] < 15 and sum(lengths) < seconds:
+                    lengths[i] += 1
+        boundaries = [sum(lengths[:i]) for i in range(5)]
     return "\n".join(t(f"{a}–{b} 秒｜{action}｜「{line}」", f"{a}–{b} s | {action} | “{line}”")
                      for a, b, action, line in zip(boundaries, boundaries[1:], actions, lines))
 
@@ -465,7 +734,9 @@ UNSUPPORTED = re.compile(
     r"限时|仅剩|最后.*名额|保证|承诺|必买|全网|销量第一|最畅销|好评如潮|零风险|最低价|绝对|百分百|包邮|免费退|必达|人人|百分之百|实测|亲测|亲身体验|销量破|客户都说|万人回购|包治|包退|包换|"
     r"[零一二三四五六七八九十\d]+\s*(?:元|折|%|块钱|[万千百][人件套]|星好评|天无理由|天见效)|"
     r"已售|卖出|售出|用户反馈|客户好评|好评率|无条件退|下单立减|立省|错过不再|包到|次日达|治愈|无副作用|"
-    r"guarantee|best.selling|sold out|five.star|limited time|only \d+ left|free (?:returns|shipping)|production note|pasted line",
+    r"优惠券|半价|买[一二两三\d]送|打折|折扣|秒杀|优惠价|返现|内部价|赔付|赠品|必火|爆卖|疯抢|"
+    r"guarantee|best.selling|sold out|five.star|limited[ -]time|only \d+ left|free (?:returns|shipping)|production note|pasted line|"
+    r"\b(?:discount|half[ -]price|buy one get|sale ends|percent off|save \d+|cashback|free gift|verified by|clinically proven)\b",
     re.I,
 )
 
@@ -476,6 +747,8 @@ def with_voiceover(draft, reply):
     lines = [line.strip().strip('「」“”"') for line in reply.splitlines() if line.strip()]
     if len(lines) != 4 or len(shots) != 4 or not usable_copy(reply, draft):
         return ""
+    if not on_topic(reply, draft) or repeated_titles(reply):
+        return ""
     spoken = []
     for shot, line in zip(shots, lines):
         if not line or re.search(r"^\d|[|｜:：]|画面|配乐|口播|镜头|拍清|机位|特写|voiceover|music|close.up|camera", line, re.I):
@@ -484,13 +757,9 @@ def with_voiceover(draft, reply):
         prefix, _, original = shot.rpartition(opening)
         if len(line) > 2 * len(original):
             return ""
-        start, end = re.match(r"(\d+)–(\d+)", shot).groups()
-        try:
-            check_length(line, int(end)-int(start), "口播")
-        except ValueError:
-            return ""
         spoken.append(prefix+opening+line+closing)
-    return "\n".join(spoken)
+    script = "\n".join(spoken)
+    return script if len(script_timeline(script)) == 4 else ""
 
 
 def usable_copy(text, material=None):
@@ -500,21 +769,89 @@ def usable_copy(text, material=None):
         return True
     if not grounded_numbers(text, material):
         return False
+    try:
+        consistent([("原始素材", material), ("生成稿", text)], caption=True)
+    except ValueError:
+        return False
     # A question or a request for a test is not evidence of a positive result.
     # Compare complete clauses. “支持机洗” is a substring of “不支持机洗”.
     original = {s.strip() for s in re.split(r"[。.!！\n｜|]", material)}
     for sentence in re.split(r"[。.!！\n｜|]", text):
-        if sentence.strip().endswith(("?","？","?」","？」","?”")) or sentence.strip() in original:
+        if sentence.strip() in original or not CLAIM.search(sentence):
             continue
-        if CLAIM.search(sentence):
+        # A real question can ask about the feature. A rhetorical tail cannot
+        # turn "waterproof backpack" or "保温一整天" into verified attributes.
+        if not re.search(r"(?:吗|能否|是否|可不可以|行不行)[?？][”」]?$|^[“「]?(?:is|does|can|will|how)\b.+\?[”」]?$", sentence.strip(), re.I):
             return False
+        if re.search(r"防水背包|保温一整天|waterproof (?:back)?pack|waterproof bag", sentence, re.I):
+            return False
+    return True
+
+
+def on_topic(reply, material):
+    """Keep an observable action or object when a writer revises a planned demonstration."""
+    cues = {
+        r"机洗|洗标|machine[ -]wash|care label": r"洗标|机洗|水洗|洗护|care (?:label|tag)|machine[ -]wash",
+        r"洗碗机|dishwasher": r"洗碗机|dishwasher",
+        r"门卡|\bpass\b": r"门卡|取卡|刷卡|卡放|卡拿|\b(?:pass|card)\b",
+        r"托槽|槽口|\bslot\b": r"托槽|槽口|带壳|手机壳|底边|\b(?:case|slot|bottom edge)\b",
+        r"断网|离线|offline": r"断网|离线|网络|没网|offline|internet|network",
+        r"运费|shipping": r"运费|总额|到手价|shipping|total|checkout",
+        r"量杯|measuring jug": r"容量|水位|量杯|杯沿|装.{0,3}水|pour|jug|rim|water",
+        r"点开商品页|open the listing": r"商品页|商品详情|listing|product page",
+        r"收藏起来|save this": r"收藏|save|bookmark",
+        r"评论里说说|tell me below": r"评论|comments?|below",
+        r"童车|stroller": r"童车|推车|stroller",
+        r"尺码|尺寸图|size chart": r"尺码|量|尺寸|衣长|袖长|measure|size|length",
+    }
+    for source, target in cues.items():
+        if re.search(source, material, re.I) and not re.search(target, reply, re.I):
+            return False
+    if BAG.search(material) and not DRINKWARE.search(material) and DRINKWARE.search(reply):
+        return False
+    if DRINKWARE.search(material) and not BAG.search(material) and BAG.search(reply):
+        return False
+    return True
+
+
+def usable_gallery(reply, material):
+    pages = re.findall(r"^([1-4])[.、]\s*([^|｜\n]+)[|｜]\s*(.+)$", reply, re.M)
+    if [page[0] for page in pages] != list("1234"):
+        return False
+    captions = "\n".join(page[2] for page in pages)
+    if repeated_titles(captions) or re.search(r"近拍|机位|画面|特写|镜头|camera|close.up", captions, re.I):
+        return False
+    return usable_copy(reply, material) and on_topic(reply, material.rsplit("\n\n", 1)[-1])
+
+
+def usable_model_result(tool, reply, material, strict):
+    if not usable_copy(reply, material):
+        return False
+    if tool == "title" and repeated_titles(reply):
+        return False
+    if not strict:
+        return True
+    lines = [line.strip() for line in reply.splitlines() if line.strip()]
+    if tool in ("title", "product_title", "ideas"):
+        if not on_topic(reply, material):
+            return False
+        from inspiration import product_focus
+        name = product_focus(material)
+        if name and name.casefold() not in reply.casefold():
+            return False
+    if tool == "title":
+        return len(lines) == 3 and all(len(line) <= 110 for line in lines)
+    if tool == "ideas":
+        return len(lines) >= 3 and bool(re.search(r"拍|镜|口播|画面|开场|shot|frame|opening", reply, re.I))
+    if tool == "product_title":
+        return len(lines) >= 2 and not repeated_titles("\n".join(lines[:2]))
     return True
 
 
 def repeated_titles(text):
     titles = [re.sub(r"^\s*(?:[-•]|\d+[.、)])\s*", "", line).strip().casefold()
               for line in text.splitlines() if line.strip()]
-    return len(titles) != len(set(titles))
+    return len(titles) != len({re.sub(r"[\W_]+", "", title) for title in titles})
 
 
 def specific_question(text, references, english):
@@ -529,8 +866,10 @@ CLAIM = re.compile(
     r"(?:可以?|(?<!智)能|支持|适合|适用|允许|随便|放心).{0,8}(?:洗碗机|机洗|断网|离线|开灯|远程|清洗|使用)|"
     r"(?:断网|没网|离线|不连网络).{0,12}(?:正常|照常|可|能|亮|不受影响)|"
     r"一按就亮|不受影响|放心使用|不会漏|不漏水|防漏|不烫手|不留渍|"
-    r"(?:洗碗机|机洗).{0,6}(?:适用|可以|没问题|放心|支持)|能放进|可放进|"
-    r"dishwasher[ -]?safe|machine washable|leak[ -]?proof|works? (?:even )?(?:offline|without)|no internet required|"
+    r"防水|防泼水|防尘|防摔|防刮|防晒|保温(?!杯|瓶|壶|袋|箱)|保冷|全天续航|超长续航|速干|抗菌|无毒|食品级|纯棉|真皮|"
+    r"\b(?:water[ -]?(?:proof|resistant)|spill[ -]?proof|keeps? .{0,20}(?:warm|hot|cold)|all[ -]day battery|genuine leather|antibacterial)\b|"
+    r"(?:洗碗机|机洗).{0,6}(?:适用|可以|没问题|放心|支持)|(?:直接|放心|可|随便)(?:丢进洗衣机|机洗)|能放进|可放进|"
+    r"dishwasher[ -]?safe|machine[ -]washable|leak[ -]?proof|works? (?:even )?(?:offline|without)|no internet required|"
     r"(?:can|safe to|suitable for).{0,25}(?:dishwasher|wash|offline)|does(?:n.t| not) leak", re.I)
 FACT = re.compile(
     r"(?:(销量|销售额|成交额|gmv|净重|容量|标价|均价|订单|退款|观看|续航|units sold|net weight|capacity|views)\s*[:：为]?\s*)?"
@@ -568,33 +907,54 @@ BUYER_QUESTION = re.compile(
 COPY_TOOLS = {"promotion", "title", "product_title", "outreach"}
 
 
+SCRIPT_DURATION = re.compile(r"(?<![\d.])(\d+)\s*[- ]?(?:秒|s(?:ec(?:ond)?s?)?\b)", re.I)
+
+
 def brief_name(text):
+    from inspiration import product_focus
+    focus = product_focus(text)
     name = re.split(r"[，,。?？!！、；;\n｜|]", text, maxsplit=1)[0].strip()
     name = re.sub(r"^(?:品名|商品名?|产品名?|product)\s*[:：]\s*", "", name, flags=re.I)
+    if focus and (focus not in name or re.search(r"不要|主角|只拍|里面?|请写|帮我|想要|主打|不支持|不能|不防|不保|脚本|标题|写一|给我|focus on|write |only |skip |script|title", name, re.I)):
+        return focus
     if len(name) > 50 or re.search(r"想要|想强调|帮我|请写|主打|邀约|顾客|推广|希望|不确定|待定|未提供|限量|杀菌|无副作用|治愈|write |promote ", name, re.I):
         return ""
-    return name.removeprefix("大容量") if usable_copy(name) else ""
+    return name.removeprefix("大容量") if usable_copy(name) and not CLAIM.search(name) else focus
 
 
 def creative(tool, text, english):
     def t(zh, en):
         return en if english else zh
-    name = brief_name(text)
-    check = check_for(topic(text), name, t)
+    subject = subject_text(text)
+    name = brief_name(subject)
+    check = check_for(topic(subject), name, t)
     if mismatched(check, name, ""):
         if check in CHECKS["case"]:
             return t("请核对商品是否为带托槽的手机支架，再描述带壳试放的要求。",
                      "Confirm this is a phone stand with a slot before planning a case fit check.")
-        return t("请确认商品名和断网测试是否对应。", "Check that offline operation applies to this product.")
+        return t(f"请核对商品和「{check.topic}」是否对应。确认同款资料后再制作。", f"Confirm that {check.topic} applies to this product before drafting.")
     if tool == "promotion":
-        seconds = 15 if re.search(r"(?<!\d)15\s*(?:秒|s)", text, re.I) else 25
-        return draft(check, t, name=name, seconds=seconds)
+        duration = SCRIPT_DURATION.search(subject)
+        seconds = int(duration[1][:3]) if duration else 25
+        return draft(check, t, name=name, seconds=seconds, brief=text)
     if not name:
         return t("请把商品名放在第一行，再写已核对的规格或使用场景。", "Start with the product name on its own line, then add confirmed specifications or a use case.")
     if tool == "title":
-        return "\n".join([f"{name} · {check.question}",
-                          t(f"选{name}，先看{check.proof}", f"Choosing {name}? Check {check.proof}"),
-                          f"{name} · {check.compare}"])
+        if check in CHECKS["wash"]:
+            options = t(("能机洗吗？先看洗标", "手洗还是机洗？别漏掉这行字", "洗标看不清，怎么问才准？"),
+                        ("Machine washable? Check the tag", "Hand wash or machine wash?", "What if the care label is missing?"))
+        elif check in CHECKS["price"]:
+            options = t(("结算时，到底要付多少？", "同款不同价，差在运费吗？", "比价之前，先把规格和件数对齐"),
+                        ("What will you actually pay?", "How much does shipping add?", "Same price, same quantity?"))
+        elif check in CHECKS["case"]:
+            options = t(("带上厚壳，还放得稳吗？", "别只量裸机，看看底边", "托槽够不够宽？带壳试一次"),
+                        ("Will it fit with a thick case?", "Measure the bottom edge first", "How wide is the slot?"))
+        elif BAG.search(name) and check == check_for("hands", name, t):
+            options = t(("一手拎早餐，门卡怎么拿？", "摸得到卡，抽得出来吗？", "门卡放哪儿，过闸不用换手？"),
+                        ("Breakfast in hand. Where’s the pass?", "Can you pull the card out?", "Which spot saves a hand at the gate?"))
+        else:
+            options = (check.question, check.action, check.compare)
+        return "\n".join(f"{name} · {option.rstrip('。.')}" for option in options)
     if tool == "product_title":
         # Only carry whole, unqualified dimensions or counts into the title.
         specs = [s.strip() for s in re.split(r"[，,。\n、；;｜|]", text)[1:]

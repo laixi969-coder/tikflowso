@@ -8,42 +8,149 @@ import unicodedata
 # Match explicit prices and quantities only. A model number alone isn't a price.
 NUMBER = r"\d{1,12}(?:,\d{3}){0,3}(?:\.\d{1,6})?"
 AMOUNT = re.compile(
-    rf"(?P<currency>us\$|[$£¥]|usd|cny|rmb|gbp|rm|idr|rp)\s*(?P<price>{NUMBER})"
-    rf"|(?<![\d.])(?P<number>{NUMBER})\s*(?P<unit>美元|美金|元|英镑|毫升|升|千克|公斤|毫克|克|"
-    r"盎司|厘米|毫米|英寸|件|片|瓶|支|袋|盒|包|%|(?:usd|cny|rmb|gbp|ml|l|mg|kg|g|"
-    r"fl\.?\s*oz|oz|mm|cm|inches|pcs|packs?)(?![a-z]))", re.I
+    rf"(?P<currency>us\$|[$£¥€]|usd|cny|rmb|gbp|eur|rm|idr|rp)\s*(?P<price>{NUMBER})"
+    rf"|(?<![a-z\d.])(?P<number>{NUMBER})\s*(?P<unit>美元|美金|元|英镑|欧元|毫升|升|千克|公斤|毫克|克|"
+    r"盎司|厘米|毫米|英寸|件|片|瓶|支|袋|盒|包|个|套|双|%|(?:usd|cny|rmb|gbp|eur|ml|l|mg|kg|g|"
+    r"fl\.?\s*oz|oz|mm|cm|inches|pcs?|pieces?|packs?|bottles?)(?![a-z]))", re.I
 )
 UNITS = {
     "价格": (("usd", "$", "us$", "美元", "美金"), ("cny", "rmb", "¥", "元"),
-           ("gbp", "£", "英镑"), ("idr", "rp"), ("rm",)),
+           ("gbp", "£", "英镑"), ("eur", "€", "欧元"), ("idr", "rp"), ("rm",)),
     "容量": (("ml", "毫升"), ("l", "升"), ("fl oz", "fl. oz", "floz", "fl.oz")),
     "重量": (("mg", "毫克"), ("g", "克"), ("kg", "千克", "公斤"), ("oz", "盎司")),
     "尺寸": (("cm", "厘米"), ("mm", "毫米"), ("inches", "英寸")),
-    "数量": (("件", "pcs"), ("片",), ("瓶",), ("支",), ("袋",), ("盒",), ("包", "pack", "packs")),
+    "数量": (("件", "pcs", "pc", "piece", "pieces"), ("片",), ("瓶", "bottle", "bottles"),
+           ("支",), ("袋",), ("盒",), ("包", "pack", "packs"), ("个",), ("套",), ("双",)),
     "百分比": (("%",),),
 }
 UNIT = {alias: (kind, names[0]) for kind, groups in UNITS.items() for names in groups for alias in names}
 
 
-def consistent(fields):
-    """Compare named fields, allowing shared lists of variants and equivalent metric units."""
+# Keep the use of a number separate from its value. "Was $100" cannot validate
+# "now $100". Unlabelled numbers can still be compared to a longer variant list.
+PRICE_ROLES = {
+    "原价": r"原价|划线价|标价|\b(?:was|before|original|list|regular)(?: price)?",
+    "现价": r"现价|到手价|活动价|售价|优惠价|特价|现在|\b(?:now|today|sale|current)(?: price)?",
+    "会员价": r"会员价|\bmember(?:s|'s)? price",
+    "运费": r"运费|配送费|\b(?:shipping|delivery)(?: fee)?",
+    "门槛": r"满|\bspend",
+    "优惠": r"减|立减|节省|\bsave",
+}
+PRICE_PREFIX = re.compile("(" + "|".join(f"(?P<{k}>{v})" for k,v in PRICE_ROLES.items()) + r")[:\s]*$")
+DIMENSION = re.compile(r"(衣长|袖长|肩宽|胸围|腰围|裤长|直径|高度|长度|宽度|height|width|length)[:\s]*$")
+BARE_PRICE = re.compile(rf"((?:原价|现价|到手价|活动价|售价|优惠价|特价|会员价)[:\s]*{NUMBER})(?=\s*(?:[,。!;]|$))")
+MODEL = re.compile(
+    r"(?<![a-z0-9])(?:[a-z]{1,8}[-_]?\d{1,8}[a-z]?(?:-[a-z0-9]{1,8})?)(?![a-z0-9])"
+    r"|(?:型号|\bmodel\b|\bsku\b)[:\s]*([a-z0-9][a-z0-9_-]{0,30})"
+)
+# Also keep ordinary, non-catalogue phrases comparable clause by clause.
+NEGATIVE = re.compile(r"\b(?:no|not|never|without|cannot)\b|n['’]t|不|未|无|没|禁")
+FEATURE = re.compile(
+    r"机洗|手洗|干洗|防水|防漏|保温|包邮|退货|退款|退换|洗碗机|微波炉|"
+    r"\b(?:waterproof|leakproof|(?:machine|hand)[ -]wash(?:able|ed|ing)?|dishwasher(?:[ -]safe)?|microwave(?:[ -]safe)?)\b"
+)
+FEATURE_ALIASES = {"machine": "机洗", "hand": "手洗", "dishwasher": "洗碗机", "microwave": "微波炉",
+                   "waterproof": "防水", "leakproof": "防漏"}
+METRIC = {"l": ("ml", 1000), "kg": ("mg", 1_000_000), "g": ("mg", 1000), "cm": ("mm", 10)}
+
+
+def claims(text):
+    """Group values by dimension, then by model, role and specification."""
+    text = unicodedata.normalize("NFKC", text).lower()
+    text = BARE_PRICE.sub(r"\1元", text)
+    facts = {}
+
+    def add(kind, model, role, value, raw, spec=None):
+        group = (kind, role if kind == "否定词" else "")
+        facts.setdefault(group, {}).setdefault((model, role, spec), {})[value] = raw
+
+    amounts = list(AMOUNT.finditer(text))
+    # Don't read currency prefixes such as USD49 or units as model numbers.
+    occupied = {i for m in amounts for i in range(m.start(), m.end())}
+    models = []
+    for m in MODEL.finditer(text):
+        if m.start() in occupied:
+            continue
+        name = m[1] or m[0]
+        models.append((m.end(), name))
+        add("型号", "", "", name, name)
+    model = ""
+    spec = None
+    index = 0
+    for m in amounts:
+        while index < len(models) and models[index][0] <= m.start():
+            model = models[index][1]
+            spec = None
+            index += 1
+        kind, unit = UNIT[" ".join((m["unit"] or m["currency"]).split())]
+        value = Decimal((m["number"] or m["price"]).replace(",", ""))
+        base, multiple = METRIC.get(unit, (unit, 1))
+        prefix = text[max(0,m.start()-32):m.start()]
+        price = PRICE_PREFIX.search(prefix) if kind == "价格" else None
+        dimension = DIMENSION.search(prefix) if kind == "尺寸" else None
+        role = next((k for k,v in price.groupdict().items() if v), "") if price else ""
+        value = (base, value * multiple)
+        add(kind, model, dimension[1] if dimension else role, value, m[0], spec if kind == "价格" else None)
+        if kind in ("容量","重量","尺寸","数量"):
+            spec = value
+
+    for clause in re.split(r"[,。.!;、\n]|(?<=\?)|但是|但|\b(?:but|and)\b", text):
+        # Questions can introduce a negative answer without affirming a feature.
+        if clause.rstrip().endswith(("?", "吗", "么")) or re.search("是否|能否|可不可以", clause):
+            continue
+        negated = bool(NEGATIVE.search(clause))
+        phrase = re.sub(r"[\W_]", "", NEGATIVE.sub("", clause))
+        if phrase:
+            add("否定词", "", phrase, negated, clause.strip()[:56])
+        previous = 0
+        model = ""
+        for feature in FEATURE.finditer(clause):
+            prefix = clause[previous:feature.start()]
+            for item in MODEL.finditer(prefix):
+                model = item[1] or item[0]
+            name = FEATURE_ALIASES.get(re.split("[ -]", feature[0])[0], feature[0])
+            add("否定词", model, name, bool(NEGATIVE.search(prefix)), clause.strip()[:56])
+            previous = feature.end()
+    return facts
+
+
+def conflict(current, reference, *, require_match):
+    """A missing qualifier may match any SKU, price role or size, never a different explicit one."""
+    for context, values in current.items():
+        comparable = [other for scope, other in reference.items()
+                      if all(not a or not b or a == b for a, b in zip(context, scope))]
+        if not comparable and not require_match:
+            continue
+        allowed = {v: raw for group in comparable for v, raw in group.items()}
+        for value, got in values.items():
+            if value not in allowed:
+                want = next((raw for v, raw in allowed.items() if v not in values), "未在口播中确认")
+                return got, want
+
+
+def consistent(fields, *, caption=False):
+    """Captions may shorten speech. A gallery title or label may summarize a longer field."""
     seen = {}
-    for label, text in fields:
-        facts = {}
-        for m in AMOUNT.finditer(unicodedata.normalize("NFKC", text).lower()):
-            kind, unit = UNIT[" ".join((m["unit"] or m["currency"]).split())]
-            value = Decimal((m["number"] or m["price"]).replace(",", ""))
-            base, multiple = {"l": ("ml", 1000), "kg": ("mg", 1_000_000),
-                              "g": ("mg", 1000), "cm": ("mm", 10)}.get(unit, (unit, 1))
-            facts.setdefault(kind, {})[base, value * multiple] = m[0]
-        for kind, values in facts.items():
-            if kind in seen:
-                previous, other = seen[kind]
-                if values.keys().isdisjoint(other):
-                    raise ValueError(f"{label}与{previous}的{kind}不符（{next(iter(values.values()))} / "
-                                     f"{next(iter(other.values()))}），请核对后再交付")
-            if kind not in seen or len(values) < len(seen[kind][1]):
-                seen[kind] = (label, values)
+    checked = set()
+    for i, (label, text) in enumerate(fields):
+        if text in checked:
+            continue
+        checked.add(text)
+        for key, values in claims(text).items():
+            kind, _ = key
+            controls = seen.setdefault(key, [])
+            strict = caption and i > 0 and kind != "否定词"
+            for previous, other in controls or ([("口播", {})] if strict else []):
+                mismatch = conflict(values, other, require_match=strict)
+                if not mismatch:
+                    continue
+                # A short title like "69元" can precede a complete price breakdown.
+                if not caption and not conflict(other, values, require_match=False):
+                    continue
+                got, want = mismatch
+                detail = "否定词不一致" if kind == "否定词" else kind + "不符"
+                raise ValueError(f"{label}与{previous}的{detail}（{got} / {want}），请核对后再交付")
+            controls.append((label, values))
 
 
 LANGUAGES = {"zh-CN": "自然普通话", "en-US": "自然美式英语"}
@@ -92,12 +199,4 @@ def script_timeline(draft):
 
 
 def check_caption(dialogue, text, label):
-    consistent([("口播", dialogue), (label, text)])
-    # Reject changes of polarity in an otherwise identical sentence. Short,
-    # unrelated captions and translations still need the editor's judgement.
-    negate = r"\b(?:no|not|never|without)\b|n't|不|未|无|没"
-    def words(value):
-        return re.sub(r"[\W_]", "", re.sub(negate, "", value.lower()))
-    if (bool(re.search(negate, dialogue, re.I)) != bool(re.search(negate, text, re.I))
-            and words(dialogue) == words(text)):
-        raise ValueError(f"{label}与口播的否定词不一致，请核对后再交付")
+    consistent([("口播", dialogue), (label, text)], caption=True)

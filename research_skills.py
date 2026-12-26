@@ -4,6 +4,7 @@ import re
 from urllib.parse import urlencode
 
 import analytics
+import inspiration
 import purchase
 
 
@@ -56,6 +57,53 @@ class Analysis:
     needs_input: bool = False
     product_id: str = ""
     cues: tuple = ()
+
+
+def pitch_script(pitch, brief, t):
+    """Keep the board's original question, setup and visual payoff together."""
+    i = inspiration
+    endings = (
+        (i.BAG[0], ("换个位置，还是这张卡。", "哪次不用换手？"), ("Same pass, different spot.", "Did I switch hands?")),
+        (i.BAG[1], ("这本书，先放哪儿？", "你会留哪一样？"), ("Where would the book go?", "What would you keep?")),
+        (i.BAG[2], ("把它拿出来，再走三步。", "这回还有声音吗？"), ("Take it out. Three more steps.", "Still hear it?")),
+        (i.LIGHT[0], ("我把灯换到另一边。", "手影落在哪儿？"), ("Move the lamp across.", "Where does the shadow fall?")),
+        (i.LIGHT[1], ("摊开书，再放水杯。", "还剩多少空位？"), ("Open the book. Add the glass.", "Any space left?")),
+        (i.LIGHT[2], ("现在换到另一个枕头。", "这边还能看清吗？"), ("Now from the other pillow.", "Can you still read it?")),
+        (i.BOTTLE[0], ("杯子和伞换个位置。", "哪边更好拿？"), ("Swap the bottle and umbrella.", "Which is easier to reach?")),
+        (i.BOTTLE[1], ("最后这杯也算上。", "和你猜的差多少？"), ("Count that last partial cup too.", "How close was your guess?")),
+        (i.BOTTLE[2], ("这圈能刷到头吗？", "你的刷子有多长？"), ("Can it turn all the way?", "How long is your brush?")),
+        (i.HEADPHONES[0], ("耳机经过镜腿了。", "眼镜动了吗？"), ("Watch where the two touch.", "Did my glasses move?")),
+        (i.HEADPHONES[1], ("听到拍手，我就举手。", "哪一步最费时间？"), ("Hand up when I hear the clap.", "Which step took longest?")),
+        (i.SERUM[0], ("再看看外盒。", "你找到了吗？"), ("Check the carton too.", "Did you spot the directions?")),
+        (i.SERUM[1], ("它停在哪一格？", "侧面再看一眼。"), ("Which square did it reach?", "Now look from the side.")),
+        (i.PLANNER[0], ("周三这栏还够写吗？", "你会怎么挪？"), ("Any space left on Wednesday?", "What would you move?")),
+        (i.LIP[0], ("同一抹，换一束光。", "你喜欢哪一边？"), ("Same swatch, different light.", "Which would you choose?")),
+        (i.CUP[0], ("杯沿离出水口还多远？", "你的杯子多高？"), ("How much clearance is left?", "How tall is your cup?")),
+        (i.THROW[0], ("换个人翻身试试。", "哪边先露出来？"), ("Your turn to roll over.", "Which side peeks out first?")),
+        (i.ROLLER[0], ("看看接缝处。", "纸上有水印吗？"), ("Check the seam.", "Any moisture on the tissue?")),
+        (i.STAND[0], ("坐回平常的位置。", "这次脸拍全了吗？"), ("Back to my usual seat.", "Is my whole face visible?")),
+    )
+    if re.search(r"纸巾|dry tissue", pitch.title, re.I):
+        endings = (((pitch,), ("翻开纸巾，看杯口那圈。", "只看这一次的水迹。"), ("Look at the tissue under the rim.", "Just this test. Any moisture?")),)
+    elif re.search(r"耳机还剩多少电|battery", pitch.title, re.I):
+        endings = (((pitch,), ("两次读数差多少？", "你这趟路要多久？"), ("Compare the readings.", "How long is your commute?")),)
+    elif re.search(r"断网|offline", pitch.title, re.I):
+        endings = (((pitch,), ("按一下，看纸面。", "亮度变了吗？"), ("Press once. Watch the page.", "Did the brightness change?")),)
+    for pair, zh, en in endings:
+        if pitch not in pair:
+            continue
+        payoff, close = t(zh, en)
+        hook = re.split(r"(?<=[。！？.!?，,])\s*", pitch.hook, maxsplit=1)
+        if len(hook) < 2 or not hook[1]:
+            hook = [t("收起来之前，", "Before putting this away,"), pitch.hook]
+        lines = (*hook, payoff, purchase.Publication.parse(brief).close(t, close))
+        shots = (pitch.first, pitch.action, pitch.reveal,
+                 t("停在实拍结果上。动作超时就延长，不用加速或生成图代替证据。",
+                   "Hold on the observed result. Extend for longer actions. Never speed up a test."))
+        draft = "\n".join(t(f"{a}–{b} 秒｜{shot}｜「{line}」", f"{a}–{b} s | {shot} | “{line}”")
+                          for a, b, shot, line in zip((0, 3, 9, 12), (3, 9, 12, 15), shots, lines))
+        return draft if purchase.script_timeline(draft) else ""
+    return ""
 
 
 def catalog():
@@ -247,7 +295,8 @@ def analyze(db, data, scope, english, *, require_product=False):
         if data.get("_cue_source") and items:
             items[0] = replace(items[0],source=data["_cue_source"])
         chosen, check = purchase.select_check(items, t, name if kind == "products" else "")
-        requested = purchase.topic(data["text"]) if data["text"] not in (default_zh, default_en) else "detail"
+        brief = data["text"].removeprefix(default_zh).removeprefix(default_en).strip()
+        requested = purchase.topic(purchase.subject_text(brief))
         if key == "interest":
             if not comments:
                 for product in products:
@@ -256,6 +305,12 @@ def analyze(db, data, scope, english, *, require_product=False):
         if items and all(x.choice == "refusal" for x in items):
             lines.append(purchase.verification(chosen, check, t, items))
             return Analysis("\n".join(lines), list(refs.values()), uses_comments=True, needs_input=True)
+        if key == "video_script":
+            pitch = inspiration.selected_pitch(name, brief, english)
+            if pitch and (script := pitch_script(pitch, brief, t)):
+                lines.append(t(f"沿用选题 · {pitch.title}。仅按同款实拍作判断。",
+                               f"Selected story · {pitch.title}. Judge only the actual demonstration."))
+                return Analysis("\n".join(lines), list(refs.values()), script, bool(items), product_id=lead["id"])
         if key == "interest":
             lines.append(purchase.verification(chosen, check, t, items))
         else:
@@ -275,14 +330,14 @@ def analyze(db, data, scope, english, *, require_product=False):
                     if chosen and requested != chosen.topic:
                         lines.append(t("以下按你的选题制作，样本未直接支持该卖点。", "The brief sets the topic. This sample does not establish that claim."))
                     check = purchase.check_for(requested, name, t)
-                if purchase.mismatched(check, name, lead["category"]):
+                if purchase.mismatched(check, name, lead["category"], chosen.text if chosen and requested == "detail" else brief):
                     lines.append(t(f"请先核对{check.topic}是否与{name}相关。确认商品或替换评论后再起草。",
                                    f"Check whether {check.topic} applies to {name}. Confirm the product or change the comments before drafting."))
                     return Analysis("\n".join(lines), list(refs.values()), uses_comments=bool(items), needs_input=True)
                 lines.append(t(f"制作说明 · {name} · 发布前核对{check.proof}，确认适用于同款、同地区和当期条件。",
                                f"Production note · {name} · Check {check.proof} for this variant, market and date before publishing."))
                 if key != "image_prompts":
-                    draft = purchase.draft(check, t, name=name, community=key == "community")
+                    draft = purchase.draft(check, t, name=name, community=key == "community", brief=brief)
     if key == "opportunity":
         priced=[r["price"] for r in shortlist if r["price"] is not None]
         if len(priced) > 1:
